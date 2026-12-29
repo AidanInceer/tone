@@ -198,7 +198,7 @@ impl App {
                 let mut n = self.edit();
                 n.removals.push(Removal {
                     dabs,
-                    ai: self.ui.heal_ai && photo_ai::available(),
+                    ai: self.ui.heal_ai && photo_ai::available(photo_ai::Kind::Remove),
                     ..Default::default()
                 });
                 self.ui.heal_pick = HealPick::Removal(n.removals.len() - 1);
@@ -390,7 +390,7 @@ impl App {
                 && let Some(r) = e.removals.get_mut(i)
             {
                 ui.add_space(6.0);
-                if photo_ai::available() {
+                if photo_ai::available(photo_ai::Kind::Remove) {
                     let old = r.ai;
                     segments(ui, &mut r.ai, &[(false, "From the photo"), (true, "AI on this PC")]);
                     let text = if r.ai {

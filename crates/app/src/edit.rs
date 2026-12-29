@@ -9,8 +9,9 @@ use crate::{
 use eframe::egui::*;
 use photo_core::{
     EditState, Param, geometry,
-    params::{MAX_MASKS, MAX_POINTS, Mask, MaskShape, PointColour, Rect as Area, Removal},
+    params::{MAX_MASKS, MAX_POINTS, Mask, MaskShape, PointColour, Rect as Area},
 };
+use photo_fill::Base;
 use photo_render::{GpuImage, View, wgpu};
 use std::sync::Arc;
 
@@ -73,20 +74,19 @@ impl App {
     pub fn sharp(&self, id: i64) -> bool {
         self.images.iter().any(|x| x.0 == id && x.1 != Level::Small)
     }
-    fn removals(&mut self, id: i64) -> Vec<Removal> {
-        self.edit_of(id).effective().removals
-    }
 
     pub fn edit_view(&mut self, ui: &mut Ui) {
         let p = pal(ui);
         self.preview = None;
         let Some(id) = self.cur else { return };
         for i in [Some(id), self.ui.reference].into_iter().flatten() {
-            let gone = self.removals(i);
-            self.ask_photo(i, Level::Half, &gone);
+            let base = self.plain_base(i);
+            if !self.sharp(i) {
+                self.ask_photo(i, Level::Half, &base);
+            }
             // The camera's own preview has other tones. Show it only if the real picture takes long.
             if self.best(i).is_none() && self.opened.elapsed().as_millis() > 700 {
-                self.ask_photo(i, Level::Small, &gone);
+                self.ask_photo(i, Level::Small, &base);
             }
         }
         // Load the neighbours too, first in the direction that the user goes. While the user steps
@@ -112,8 +112,8 @@ impl App {
                     if self.sharp(n) || self.photo(n).is_none_or(|p| p.online || p.missing) {
                         continue;
                     }
-                    let gone = self.removals(n);
-                    self.ask_photo(n, Level::Half, &gone);
+                    let base = self.plain_base(n);
+                    self.ask_photo(n, Level::Half, &base);
                     break;
                 }
             }
@@ -249,10 +249,18 @@ impl App {
         e: &EditState,
         crop: bool,
     ) -> Option<Rect> {
-        let gone = e.effective().removals;
-        let fill = photo_fill::signature(&gone);
-        if self.best(id).is_some() {
-            self.ask_photo(id, Level::Half, &gone);
+        let mut base = Base::of(e);
+        let raw = self
+            .photo(id)
+            .is_some_and(|p| photo_decode::is_raw(&p.path));
+        if !raw || !photo_ai::available(photo_ai::Kind::Noise) {
+            base.noise = 0.0;
+        }
+        let fill = base.signature();
+        // A slider that still moves would start a new run at each step.
+        let moving = base.noise > 0.0 && ui.input(|i| i.pointer.any_down());
+        if self.best(id).is_some() && !moving {
+            self.ask_photo(id, Level::Half, &base);
         }
         let Some((img, ready)) = self.best_with(id, Some(fill)) else {
             let m = self.failed.get(&id).cloned().unwrap_or_else(|| {
@@ -306,9 +314,9 @@ impl App {
             s,
         );
         // Full-size pixels are needed only when one half-size pixel would cover more than one screen pixel.
-        if k * ppp > 0.6 && self.sharp(id) {
+        if k * ppp > 0.6 && self.sharp(id) && !moving {
             self.full_used = std::time::Instant::now();
-            self.ask_photo(id, Level::Full, &gone);
+            self.ask_photo(id, Level::Full, &base);
         }
         let seen = whole.intersect(r);
         if !seen.is_positive() {
@@ -420,7 +428,11 @@ impl App {
                 ui,
                 r.center_bottom() - vec2(0.0, 24.0),
                 Align2::CENTER_BOTTOM,
-                "Filling",
+                if base.noise > 0.0 {
+                    "Reducing noise"
+                } else {
+                    "Filling"
+                },
             );
             ui.ctx().request_repaint();
         }

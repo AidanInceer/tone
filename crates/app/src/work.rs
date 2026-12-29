@@ -3,9 +3,10 @@ use anyhow::Result;
 use eframe::egui::Context;
 use half::f16;
 use photo_catalog::{Catalog, ImportReport, Link, Placement, SyncReport};
-use photo_core::{EditState, params::Removal};
+use photo_core::EditState;
 use photo_decode::{LinearImage, Quality};
 use photo_export::Settings;
+use photo_fill::Base;
 use photo_render::{GpuImage, Renderer, View};
 use std::{
     path::PathBuf,
@@ -30,7 +31,7 @@ pub enum Job {
         level: Level,
         long: u32,
         fill: u64,
-        gone: Vec<Removal>,
+        base: Base,
     },
     /// Measures colour fringes that these edits leave.
     Fringe {
@@ -79,6 +80,8 @@ pub enum Msg {
         done: usize,
         total: usize,
     },
+    /// Something that the user should know.
+    Note(String),
     /// Edit files could not be written.
     EditFiles(String),
     /// The result for each linked folder.
@@ -184,12 +187,18 @@ impl Workers {
                                 level,
                                 long,
                                 fill,
-                                gone,
+                                base,
                             } => Msg::Photo {
                                 id,
                                 level,
                                 fill,
-                                image: photo(&r, cat.as_ref().ok(), id, &path, level, long, &gone),
+                                image: photo(&r, cat.as_ref().ok(), id, &path, level, long, &base)
+                                    .map(|(i, failed)| {
+                                        if let Some(e) = failed {
+                                            let _ = tx.send(Msg::Note(format!("{e:#}")));
+                                        }
+                                        i
+                                    }),
                             },
                             Job::Fringe { id, path, edit } => Msg::Fringe {
                                 id,
@@ -457,25 +466,20 @@ fn photo(
     path: &std::path::Path,
     level: Level,
     long: u32,
-    gone: &[Removal],
-) -> Result<Arc<GpuImage>> {
-    let mut img = match level {
-        Level::Small => linear(&small(
-            c.ok_or_else(|| anyhow::anyhow!("The library is closed"))?,
-            id,
-            2000,
-        )?),
-        Level::Half => photo_decode::load(path, Quality::Half)?,
-        Level::Full => photo_decode::load(path, Quality::Full)?,
-    };
-    let half = || photo_decode::load(path, Quality::Half);
-    match level {
+    base: &Base,
+) -> Result<(Arc<GpuImage>, Option<anyhow::Error>)> {
+    let (img, failed) = match level {
         // The small picture gets its own quick fill. The two sizes of the real photo share one.
-        Level::Small => photo_fill::remove_all(&mut img, &path.join("small"), gone, None)?,
-        Level::Half => photo_fill::remove_all(&mut img, path, gone, None)?,
-        Level::Full => photo_fill::remove_all(&mut img, path, gone, Some(&half))?,
-    }
-    Ok(Arc::new(r.upload(&img, long)))
+        Level::Small => {
+            let c = c.ok_or_else(|| anyhow::anyhow!("The library is closed"))?;
+            let mut img = linear(&small(c, id, 2000)?);
+            photo_fill::remove_all(&mut img, &path.join("small"), &base.gone, None)?;
+            (img, None)
+        }
+        Level::Half => base.load(path, Quality::Half)?,
+        Level::Full => base.load(path, Quality::Full)?,
+    };
+    Ok((Arc::new(r.upload(&img, long)), failed))
 }
 /// The stored camera preview with the edits applied. It needs no RAW decoding, so bulk edits show at once.
 fn thumb(

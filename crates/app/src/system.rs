@@ -36,6 +36,10 @@ pub fn data() -> PathBuf {
             .join("tone")
     }
 }
+/// Opens a web page in the user's browser. Tone itself stays offline.
+pub fn open_link(url: &'static str) -> std::io::Result<()> {
+    open_folder(Path::new(url))
+}
 /// Opens a folder in the file browser of the system.
 pub fn open_folder(f: &Path) -> std::io::Result<()> {
     let program = if cfg!(windows) {

@@ -17,6 +17,27 @@ use rawler::{
 use rayon::prelude::*;
 use std::{io::Read, path::Path};
 
+/// The sensor values of a photo, up to 1 and without white balance. Noise can go below 0. There is
+/// one plane each for red,
+/// the two greens and blue. All planes have half the width and height of the photo.
+pub struct Mosaic {
+    pub width: usize,
+    pub height: usize,
+    pub planes: [Vec<f32>; 4],
+}
+/// Turns sensor values into camera colours at twice the width and height, row by row.
+pub type Denoise<'a> = &'a dyn Fn(&Mosaic) -> Result<Vec<[f32; 3]>>;
+
+/// Loads a photo at full size and lets `f` remove the noise before any other step.
+/// It returns `None` for sensors that are not RGB Bayer.
+pub fn load_denoised(path: &Path, f: Denoise) -> Result<Option<LinearImage>> {
+    let jpeg = small_preview(path);
+    let Some(mut img) = develop_with(path, Quality::Full, Some(f))? else {
+        return Ok(None);
+    };
+    img.base_curve = Some(jpeg.map_or_else(default_curve, |p| match_curve(&img, &p)));
+    Ok(Some(img))
+}
 pub fn load(path: &Path, quality: Quality) -> Result<LinearImage> {
     // The camera's JPEG gives the tone curve. Read it while the RAW data is unpacked.
     let (img, jpeg) = rayon::join(|| develop(path, quality), || small_preview(path));
@@ -28,6 +49,13 @@ fn small_preview(path: &Path) -> Option<image::RgbImage> {
     Some(preview(path).ok()?.thumbnail(900, 900).into_rgb8())
 }
 fn develop(path: &Path, quality: Quality) -> Result<LinearImage> {
+    Ok(develop_with(path, quality, None)?.expect("only a filter can refuse a sensor"))
+}
+fn develop_with(
+    path: &Path,
+    quality: Quality,
+    filter: Option<Denoise>,
+) -> Result<Option<LinearImage>> {
     let src = RawSource::new(path)?;
     let dec = rawler::get_decoder(&src).map_err(|e| anyhow!("{e}"))?;
     let raw = dec
@@ -74,11 +102,13 @@ fn develop(path: &Path, quality: Quality) -> Result<LinearImage> {
                     b.gain[y][x] = wb[colour[y][x]] / (white - b.black[y][x]);
                 }
             }
-            match quality {
-                Quality::Half => b.half(),
-                Quality::Full => b.full(),
+            match (filter, quality) {
+                (Some(f), _) => b.denoised(f, wb)?,
+                (None, Quality::Half) => b.half(),
+                (None, Quality::Full) => b.full(),
             }
         }
+        _ if filter.is_some() => return Ok(None),
         _ => fallback(&raw, quality)?,
     };
     drop(raw);
@@ -89,7 +119,7 @@ fn develop(path: &Path, quality: Quality) -> Result<LinearImage> {
         base_curve: None,
     };
     upright(&mut img, exif_orientation);
-    Ok(img)
+    Ok(Some(img))
 }
 
 struct Bayer<'a> {
@@ -116,6 +146,37 @@ impl Bayer<'_> {
         let m = &self.matrix;
         let f = |r: usize| f16::from_f32(m[r][0] * c[0] + m[r][1] * c[1] + m[r][2] * c[2]);
         [f(0), f(1), f(2), f16::ONE]
+    }
+    fn denoised(&self, f: Denoise, wb: [f32; 3]) -> Result<(usize, usize, Vec<[f16; 4]>)> {
+        // The first red pixel of the photo. All planes start there.
+        let red = (0..4).find(|i| self.colour[(self.y0 + i / 2) & 1][(self.x0 + i % 2) & 1] == 0);
+        let (rx, ry) = red.map_or((0, 0), |i| (i % 2, i / 2));
+        let (w, h) = (self.w / 2, self.h / 2);
+        let plane = |dx: usize, dy: usize| -> Vec<f32> {
+            let read = |i: usize| {
+                let x =
+                    (self.x0 + rx + i % w * 2 + dx).min(self.stride - 2 + (self.x0 + rx + dx) % 2);
+                let y =
+                    (self.y0 + ry + i / w * 2 + dy).min(self.rows - 2 + (self.y0 + ry + dy) % 2);
+                let c = self.colour[y & 1][x & 1];
+                self.at(x, y) / wb[c]
+            };
+            (0..w * h).into_par_iter().map(read).collect()
+        };
+        let m = Mosaic {
+            width: w,
+            height: h,
+            planes: [plane(0, 0), plane(1, 0), plane(0, 1), plane(1, 1)],
+        };
+        let out = f(&m)?;
+        anyhow::ensure!(out.len() == w * h * 4, "The filter gave an unexpected size");
+        let px = (0..self.w * self.h).into_par_iter().map(|i| {
+            let x = (i % self.w).saturating_sub(rx).min(w * 2 - 1);
+            let y = (i / self.w).saturating_sub(ry).min(h * 2 - 1);
+            let c = out[y * w * 2 + x];
+            self.out(std::array::from_fn(|k| (c[k] * wb[k]).clamp(0.0, 1.0)))
+        });
+        Ok((self.w, self.h, px.collect()))
     }
     /// One pixel from each 2 x 2 block. No interpolation, so it is fast and clean.
     fn half(&self) -> (usize, usize, Vec<[f16; 4]>) {

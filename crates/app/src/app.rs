@@ -6,10 +6,8 @@ use eframe::{
     egui_wgpu,
 };
 use photo_catalog::{Catalog, Photo};
-use photo_core::{
-    EditState, History, Section,
-    params::{Profile, Removal},
-};
+use photo_core::{EditState, History, Section, params::Profile};
+use photo_fill::Base;
 use photo_render::{GpuImage, Renderer};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -347,7 +345,7 @@ impl App {
         let backup = std::thread::spawn(move || {
             Catalog::open(&from).and_then(|c| c.backup_before(&build, &from).map(|_| ()))
         });
-        photo_ai::also_in(crate::system::data());
+        photo_ai::models::keep_in(library_file().parent().unwrap_or(std::path::Path::new(".")));
         let edits = cat
             .setting("edits.folder")?
             .map_or_else(edits_folder, PathBuf::from);
@@ -1207,10 +1205,26 @@ impl App {
                                 self.images
                                     .retain(|x| !(x.0 == id && x.1 == level && x.3 == fill));
                                 self.images.push((id, level, i, fill));
+                                // Two sets of edits can be on screen. Older ones, such as another strength, can go.
+                                let old = |x: &(i64, Level, Arc<GpuImage>, u64)| {
+                                    x.0 == id && x.1 == level && x.3 != 0
+                                };
+                                while self.images.iter().filter(|x| old(x)).count() > 2 {
+                                    let k = self.images.iter().position(old).unwrap();
+                                    self.images.remove(k);
+                                }
                                 let keep = [self.cur, self.ui.reference];
                                 // Memory limit: one full-size photo, and four half-size ones.
                                 // The open photo and its neighbours. In the library, only the selected one.
                                 let half = if self.mode == Mode::Edit { 3 } else { 1 };
+                                // Copies of the open photo with other edits must not push out its neighbours,
+                                // or these would load again and again.
+                                let same = |i: Option<i64>| {
+                                    let n = self.images.iter();
+                                    n.filter(|x| x.1 == Level::Half && Some(x.0) == i).count()
+                                };
+                                let more = same(self.cur).saturating_sub(1);
+                                let half = half + more;
                                 for (l, max) in
                                     [(Level::Full, 1), (Level::Half, half), (Level::Small, 6)]
                                 {
@@ -1274,6 +1288,7 @@ impl App {
                     self.follow_progress(trip, done, total)
                 }
                 Msg::Followed(all) => self.followed(all),
+                Msg::Note(t) => self.say(t),
                 Msg::EditFiles(e) => self.say(format!("Edit files: {e}")),
                 Msg::Progress { done, total } => {
                     if let Some(j) = &mut self.work.long_job {
@@ -1372,6 +1387,13 @@ impl App {
     }
     /// Gives back memory that is not needed any more.
     fn free_memory(&mut self) {
+        // The clean copy of a photo is large. Keep it only while its strength can change.
+        let used = self
+            .cur
+            .is_some_and(|c| Base::of(&self.edit_of(c)).noise > 0.0);
+        if !used && self.work.long_job.is_none() {
+            photo_ai::release_noise();
+        }
         if self.backup.as_ref().is_some_and(|b| b.is_finished())
             && let Ok(Err(e)) = self.backup.take().unwrap().join()
         {
@@ -1412,12 +1434,19 @@ impl App {
         if since < wait {
             self.ctx.request_repaint_after(wait - since);
         } else if self.asked.is_empty() && self.work.long_job.is_none() {
-            let gone = self.edit_of(id).effective().removals;
-            self.ask_photo(id, Level::Half, &gone);
+            let base = self.plain_base(id);
+            self.ask_photo(id, Level::Half, &base);
         }
     }
-    pub fn ask_photo(&mut self, id: i64, level: Level, gone: &[Removal]) {
-        let fill = photo_fill::signature(gone);
+    /// What a photo needs before Edit can show it. AI noise reduction comes after that, because it is slow.
+    pub fn plain_base(&mut self, id: i64) -> Base {
+        Base {
+            noise: 0.0,
+            ..Base::of(&self.edit_of(id))
+        }
+    }
+    pub fn ask_photo(&mut self, id: i64, level: Level, base: &Base) {
+        let fill = base.signature();
         if self.failed.contains_key(&id)
             || self.asked.contains(&(id, level, fill))
             || self
@@ -1443,7 +1472,7 @@ impl App {
                 level,
                 long,
                 fill,
-                gone: gone.to_vec(),
+                base: base.clone(),
             });
         }
     }

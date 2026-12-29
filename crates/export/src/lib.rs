@@ -71,10 +71,11 @@ pub fn export(
     stem: &str,
 ) -> Result<PathBuf> {
     let meta = photo_decode::metadata(source)?;
-    let mut img = photo_decode::load(source, Quality::Full)?;
-    let gone = edit.effective().removals;
-    let half = || photo_decode::load(source, Quality::Half);
-    photo_fill::remove_all(&mut img, source, &gone, Some(&half))?;
+    let (img, failed) = photo_fill::Base::of(edit).load(source, Quality::Full)?;
+    if let Some(e) = failed {
+        // A noisy file without a word would be a bad surprise.
+        return Err(e);
+    }
     let long = img.width.max(img.height) as u32;
     let gpu = r.upload(&img, long);
     drop(img);

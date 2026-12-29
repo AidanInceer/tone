@@ -60,6 +60,7 @@ pub struct Metadata {
     pub focal: Option<f32>,
 }
 
+pub use raw::{Denoise, Mosaic, load_denoised};
 pub fn load(path: &Path, quality: Quality) -> Result<LinearImage> {
     if is_raw(path) {
         return raw::load(path, quality)

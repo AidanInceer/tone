@@ -4,8 +4,8 @@
 //! `solve` finds where each pixel should come from, on the half-size photo. `apply` then copies
 //! real pixels at any size, so the preview and the full-size export show the same result.
 use half::f16;
-use photo_core::params::Removal;
-use photo_decode::LinearImage;
+use photo_core::{EditState, Param, params::Removal};
+use photo_decode::{LinearImage, Quality};
 use rayon::prelude::*;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -66,6 +66,58 @@ fn plan(img: &LinearImage, r: &Removal) -> Option<Content> {
     }
     // Without the model, an area still gets filled.
     solve(img, &r.dabs, r.seed, r.source).map(Content::Texture)
+}
+/// The edits that change the photo itself, before all adjustments: AI noise reduction and removed objects.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Base {
+    pub gone: Vec<Removal>,
+    /// Strength of the AI noise reduction, 0 to 1.
+    pub noise: f32,
+}
+impl Base {
+    pub fn of(e: &EditState) -> Self {
+        let e = e.effective();
+        Self {
+            noise: e.get(Param::AiNoise) / 100.0,
+            gone: e.removals,
+        }
+    }
+    /// One number for these edits. 0 if there are none.
+    pub fn signature(&self) -> u64 {
+        signature(&self.gone)
+            ^ ((self.noise * 100.0).round() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+    /// `load` gives the photo at half or full size. The result has all edits of this base.
+    /// If the noise reduction fails, the second value says why, and the photo keeps its noise.
+    pub fn load(
+        &self,
+        path: &Path,
+        quality: Quality,
+    ) -> anyhow::Result<(LinearImage, Option<anyhow::Error>)> {
+        let failed = std::cell::Cell::new(None);
+        let get = |q| {
+            let mut img = photo_decode::load(path, q)?;
+            if let Err(e) = photo_ai::reduce_noise(path, &mut img, self.noise) {
+                failed.set(Some(e));
+            }
+            anyhow::Ok(img)
+        };
+        let mut img = get(quality)?;
+        // Content for removed objects comes from the photo as it looks now.
+        let name = if self.noise > 0.0 {
+            path.join("clean")
+        } else {
+            path.into()
+        };
+        let half = || get(Quality::Half);
+        let half: Option<&dyn Fn() -> _> = if quality == Quality::Full {
+            Some(&half)
+        } else {
+            None
+        };
+        remove_all(&mut img, &name, &self.gone, half)?;
+        Ok((img, failed.take()))
+    }
 }
 /// One number for a list of removals. 0 for an empty list.
 pub fn signature(list: &[Removal]) -> u64 {

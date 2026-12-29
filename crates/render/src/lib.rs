@@ -183,7 +183,12 @@ fn make(
 impl Renderer {
     /// A renderer without a window. Used by export tools and tests.
     pub fn headless() -> Result<Self> {
-        let i = Instance::default();
+        // WGPU_BACKEND chooses the graphics system, for tests.
+        let mut d = InstanceDescriptor::new_without_display_handle();
+        if let Some(b) = Backends::from_env() {
+            d.backends = b;
+        }
+        let i = Instance::new(d);
         let a = pollster::block_on(i.request_adapter(&RequestAdapterOptions {
             power_preference: PowerPreference::HighPerformance,
             ..Default::default()

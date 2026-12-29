@@ -1181,7 +1181,23 @@ impl App {
                 d.rows(ui, &[Param::GradeBlend, Param::GradeBalance], "Grading");
             }
             Section::Detail => {
-                sub(ui, "Sharpening");
+                sub(ui, "AI noise reduction");
+                let raw = a
+                    .cur
+                    .and_then(|c| a.photo(c))
+                    .is_some_and(|p| photo_decode::is_raw(&p.path));
+                if !photo_ai::available(photo_ai::Kind::Noise) {
+                    let tip = "Free models that run on this computer. Your photos stay here.";
+                    if line_button(ui, "Add the AI model").hint(tip).clicked() {
+                        a.dialog = Some(Dialog::Models);
+                    }
+                } else if raw {
+                    d.rows(ui, &[Param::AiNoise], "AI noise");
+                } else {
+                    ui.label(RichText::new("For RAW photos only").weak().size(11.5));
+                }
+                ui.add_space(6.0);
+                sub_head(ui, "Sharpening");
                 d.rows(
                     ui,
                     &[

@@ -120,6 +120,7 @@ params! {
     }
     Detail {
         Sharpen "shp" "Amount" 0.0 150.0 1.0 0.0 / 100.0; SharpenRadius "shr" "Radius" 0.5 3.0 0.1 1.0 / 1.0; SharpenDetail "shd" "Detail" 0.0 100.0 1.0 25.0 / 100.0; SharpenMask "shm" "Masking" 0.0 100.0 1.0 0.0 / 100.0;
+        AiNoise "ain" "Amount" 0.0 100.0 1.0 0.0 / 100.0;
         Noise "nr" "Amount" 0.0 100.0 1.0 0.0 / 100.0; NoiseDetail "nrd" "Detail" 0.0 100.0 1.0 50.0 / 100.0; NoiseContrast "nrc" "Contrast" 0.0 100.0 1.0 0.0 / 100.0;
         ColourNoise "cn" "Amount" 0.0 100.0 1.0 0.0 / 100.0; ColourNoiseDetail "cnd" "Detail" 0.0 100.0 1.0 50.0 / 100.0; ColourNoiseSmooth "cns" "Smoothness" 0.0 100.0 1.0 50.0 / 100.0;
     }

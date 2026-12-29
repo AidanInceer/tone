@@ -907,6 +907,82 @@ fn landscape(n: u32) -> image::RgbImage {
         image::Rgb(c.map(|c| c as u8))
     })
 }
+/// AI noise reduction and the page with the models. The samples hold one noisy RAW file.
+fn noise() -> Vec<Do> {
+    use Do::*;
+    fn say(a: &mut App, what: &str) {
+        let n = a.images.iter().map(|x| (x.1, x.3 != 0)).collect::<Vec<_>>();
+        let t = a.opened.elapsed().as_millis();
+        a.shots.log.push(format!("{what}: {t} ms, loaded {n:?}"));
+    }
+    vec![
+        Call("import", |a| {
+            let s = PathBuf::from(std::env::var_os("PHOTO_SAMPLES").unwrap());
+            let all = vec![("Noise".into(), only_raw(photo_catalog::scan(&s)))];
+            a.work.import(all, photo_catalog::Placement::InPlace);
+        }),
+        Settle,
+        Call("open", |a| a.open(a.list()[0])),
+        Settle,
+        Sharp,
+        Call("zoom", |a| {
+            a.ui.zoom = Zoom::Times(2.0);
+            a.ui.centre = [0.75, 0.88];
+            a.toast = None;
+            a.ui.closed
+                .extend(["Basic", "Profile", "Colour mixer", "Colour grading"]);
+            a.ui.open = [Section::Detail].into();
+        }),
+        Settle,
+        Wait(30),
+        Shot("a-noisy"),
+        Call("reduce", |a| {
+            a.opened = Instant::now();
+            let e = a.edit().with(Param::AiNoise, 80.0);
+            a.set(e, "AI noise 80");
+        }),
+        Wait(3),
+        Shot("b-working"),
+        Settle,
+        Call("done", |a| say(a, "clean")),
+        Wait(30),
+        Settle,
+        Shot("c-clean"),
+        Call("strength", |a| {
+            a.opened = Instant::now();
+            let e = a.edit().with(Param::AiNoise, 40.0);
+            a.set(e, "AI noise 40");
+        }),
+        Wait(3),
+        Settle,
+        Call("done", |a| say(a, "another strength")),
+        Call("models", |a| a.dialog = Some(Dialog::Models)),
+        Wait(40),
+        Shot("d-models"),
+        // Adds real downloads, if there are any to test with.
+        Call("add", |a| {
+            let Some(d) = std::env::var_os("PHOTO_DOWNLOADS") else {
+                return;
+            };
+            let all = std::fs::read_dir(d).unwrap().flatten();
+            let all: Vec<PathBuf> = all.map(|f| f.path()).collect();
+            for f in all {
+                a.add_models(&[f]);
+                let t = a.toast.as_ref().map(|t| t.0.clone());
+                a.shots.log.push(format!("{t:?}"));
+            }
+            a.opened = Instant::now();
+        }),
+        Wait(5),
+        Settle,
+        Sharp,
+        Wait(20),
+        Settle,
+        Call("after", |a| say(a, "after adding")),
+        Shot("e-added"),
+        Quit,
+    ]
+}
 /// The main screens on any system, with drawn photos. The checks on GitHub use it.
 fn tour() -> Vec<Do> {
     use Do::*;
@@ -972,6 +1048,9 @@ fn tour() -> Vec<Do> {
         }),
         Wait(60),
         Shot("5-add"),
+        Call("models", |a| a.dialog = Some(Dialog::Models)),
+        Wait(40),
+        Shot("8-models"),
         Call("light", |a| {
             a.dialog = None;
             a.ctx.set_theme(Theme::Light);
@@ -1340,6 +1419,8 @@ pub fn run(a: &mut App, ctx: &Context) {
             details()
         } else if std::env::var_os("PHOTO_FLOW").is_some() {
             flow()
+        } else if std::env::var_os("PHOTO_NOISE").is_some() {
+            noise()
         } else if std::env::var_os("PHOTO_TOUR").is_some() {
             tour()
         } else if std::env::var_os("PHOTO_FIRST").is_some() {

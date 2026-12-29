@@ -46,6 +46,8 @@ pub enum Dialog {
     /// Names of versions that a prune removes.
     Prune(Vec<String>),
     Settings,
+    /// AI models: what they do, and where to get them.
+    Models,
     Project {
         old: String,
         new: Project,
@@ -285,6 +287,18 @@ impl App {
                     });
             });
         ctx.request_repaint_after(life.saturating_sub(at.elapsed()) + Duration::from_millis(20));
+    }
+    pub fn add_models(&mut self, files: &[PathBuf]) {
+        let mut added = vec![];
+        for f in files {
+            match photo_ai::models::add(f) {
+                Ok(i) => added.push(i.name),
+                Err(e) => return self.say(format!("{e:#}")),
+            }
+        }
+        // The open photo can now show edits that needed the model.
+        self.images.clear();
+        self.say(format!("Added {}", added.join(", ")));
     }
     pub fn dialogs(&mut self, ctx: &Context) {
         let Some(mut d) = self.dialog.take() else {
@@ -660,13 +674,78 @@ impl App {
                 }
                 ui.add_space(12.0);
                 !ui.horizontal(|ui| {
-                    let keys = line_button(ui, "Shortcuts").clicked();
+                    let mut keys = line_button(ui, "Shortcuts").clicked();
                     if keys {
                         self.dialog = Some(Dialog::Keys);
+                    }
+                    if line_button(ui, "AI models").clicked() {
+                        self.dialog = Some(Dialog::Models);
+                        keys = true;
                     }
                     let right = Layout::right_to_left(Align::Center);
                     keys || ui
                         .with_layout(right, |ui| solid_button(ui, "Done", true).clicked())
+                        .inner
+                })
+                .inner
+            }
+            Dialog::Models => {
+                use photo_ai::models;
+                title(ui, "AI models");
+                ui.label("These free add-ons run on this computer, and your photos stay here. They are tested with Tone on Windows.");
+                ui.add_space(10.0);
+                let p = pal(ui);
+                for i in &models::ITEMS {
+                    let here = models::file(i.kind).is_some();
+                    ui.horizontal(|ui| {
+                        ui.set_height(44.0);
+                        ui.vertical(|ui| {
+                            ui.add_space(3.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(i.name).font(bold(12.5)));
+                                let t = format!("{} MB, {}", i.megabytes, i.licence);
+                                ui.label(RichText::new(t).weak().size(11.5));
+                            });
+                            ui.label(RichText::new(i.what).size(11.5).color(p.dim));
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let mut open = None;
+                            if here {
+                                ui.label("Added");
+                            } else if line_button(ui, "Download")
+                                .hint("Opens your browser")
+                                .clicked()
+                            {
+                                open = Some(i.url);
+                            }
+                            ui.add_space(4.0);
+                            let about =
+                                Button::new(RichText::new("About").color(p.dim)).frame(false);
+                            if ui.add(about).hint(i.page).clicked() {
+                                open = Some(i.page);
+                            }
+                            if let Some(u) = open
+                                && let Err(e) = crate::system::open_link(u)
+                            {
+                                self.say(format!("Cannot open the browser: {e}"));
+                            }
+                        });
+                    });
+                }
+                ui.add_space(8.0);
+                let text = "Download a file, then choose it with \"Add downloaded files\". Tone checks it and puts it in the right place. You can delete the download after that.";
+                ui.label(RichText::new(text).weak().size(11.5));
+                ui.add_space(12.0);
+                !ui.horizontal(|ui| {
+                    if solid_button(ui, "Add downloaded files", true).clicked()
+                        && let Some(v) = rfd::FileDialog::new()
+                            .set_directory(crate::system::home().join("Downloads"))
+                            .pick_files()
+                    {
+                        self.add_models(&v);
+                    }
+                    let right = Layout::right_to_left(Align::Center);
+                    ui.with_layout(right, |ui| line_button(ui, "Done").clicked())
                         .inner
                 })
                 .inner

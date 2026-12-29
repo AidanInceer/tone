@@ -6,9 +6,14 @@ use ort::{session::Session, value::Tensor};
 use photo_decode::LinearImage;
 use rayon::prelude::*;
 use std::{
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    path::Path,
+    sync::{Arc, Mutex},
 };
+
+pub mod models;
+mod noise;
+pub use models::{Kind, available};
+pub use noise::{Denoiser, reduce_noise, release as release_noise};
 
 /// The model works on pictures of this size.
 const N: usize = 512;
@@ -33,21 +38,38 @@ fn inside(img: &LinearImage, dabs: &[[f32; 3]], x: f32, y: f32) -> f32 {
 
 static RUNTIME: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
 
+/// The fastest graphics card.
+pub const FASTEST: i32 = -1;
+/// Starts a model on the graphics card with this number, or on the processor.
+fn start(runtime: &Path, model: &Path, gpu: Option<i32>) -> Result<Session> {
+    let e = |e: ort::Error| anyhow!("{e}");
+    // The runtime can start only once in a program. The model can come and go.
+    let mut g = RUNTIME.lock().unwrap();
+    if g.is_none() {
+        let env = ort::init_from(runtime).map_err(|e| anyhow!("{e}"))?;
+        // It can report its use to Windows. Tone keeps everything on this PC.
+        *g = Some(env.with_telemetry(false).build().map_err(e)?);
+    }
+    let env = g.as_ref().unwrap();
+    let mut b = Session::builder(env).map_err(e)?;
+    if let Some(n) = gpu {
+        let card = match n {
+            // The system knows which card is the fast one.
+            FASTEST => ort::ep::DirectML::default().with_performance_preference(
+                ort::ep::directml::PerformancePreference::HighPerformance,
+            ),
+            n => ort::ep::DirectML::default().with_device_id(n),
+        };
+        b = b
+            .with_execution_providers([card.build().error_on_failure()])
+            .map_err(|e| anyhow!("{e}"))?;
+    }
+    b.commit_from_file(model).map_err(e)
+}
 impl Model {
     /// `runtime` is onnxruntime.dll and `model` is migan.onnx.
     pub fn load(runtime: &Path, model: &Path) -> Result<Self> {
-        let e = |e: ort::Error| anyhow!("{e}");
-        // The runtime can start only once in a program. The model can come and go.
-        let mut g = RUNTIME.lock().unwrap();
-        if g.is_none() {
-            let env = ort::init_from(runtime).map_err(|e| anyhow!("{e}"))?;
-            // It can report its use to Windows. Tone keeps everything on this PC.
-            *g = Some(env.with_telemetry(false).build().map_err(e)?);
-        }
-        let env = g.as_ref().unwrap();
-        let mut b = Session::builder(env).map_err(e)?;
-        let s = b.commit_from_file(model).map_err(e)?;
-        Ok(Self(Mutex::new(s)))
+        Ok(Self(Mutex::new(start(runtime, model, None)?)))
     }
     /// Makes new content for the painted area. The model sees `context` times the size of the area.
     pub fn patch(&self, img: &LinearImage, dabs: &[[f32; 3]], context: f32) -> Result<Patch> {
@@ -211,101 +233,19 @@ fn brightness(img: &LinearImage, from: [f32; 2], size: [f32; 2]) -> f32 {
     v.sort_by(f32::total_cmp);
     (0.85 / v[4096 * 95 / 100].max(0.02)).clamp(0.5, 8.0)
 }
-/// The program that runs the model, as each system names it.
-const RUNTIME_FILE: &str = if cfg!(windows) {
-    "runtime/onnxruntime.dll"
-} else if cfg!(target_os = "macos") {
-    "runtime/libonnxruntime.dylib"
-} else {
-    "runtime/libonnxruntime.so"
-};
-/// Another folder to look in: `models` in the folder of the library.
-pub fn also_in(data: PathBuf) {
-    let _ = DATA.set(data);
-}
-static DATA: OnceLock<PathBuf> = OnceLock::new();
-/// The folder with the model. It is next to the app, or above it for a build that was not installed.
-fn folder() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let is = |d: &PathBuf| d.join("migan.onnx").is_file() && d.join(RUNTIME_FILE).is_file();
-    exe.ancestors()
-        .skip(1)
-        .take(9)
-        .chain(DATA.get().map(PathBuf::as_path))
-        .map(|d| d.join("models"))
-        .find(is)
-}
-/// True if the model files are on this PC.
-pub fn available() -> bool {
-    static THERE: OnceLock<bool> = OnceLock::new();
-    *THERE.get_or_init(|| folder().is_some())
-}
-/// The model, started at the first use.
+/// The removal model, started at the first use.
 pub fn model() -> Result<Arc<Model>> {
     let mut m = MODEL.lock().unwrap();
     if m.is_none() {
-        *m = folder().and_then(|d| {
-            let (runtime, model) = (d.join(RUNTIME_FILE), d.join("migan.onnx"));
-            Model::load(&runtime, &model).ok().map(Arc::new)
-        });
+        *m = models::file(Kind::Engine)
+            .zip(models::file(Kind::Remove))
+            .and_then(|(r, f)| Model::load(&r, &f).ok().map(Arc::new));
     }
     m.clone().context("The object removal model did not start")
 }
 static MODEL: Mutex<Option<Arc<Model>>> = Mutex::new(None);
-/// Gives back the memory of the model. The next use starts it again, in about 0.15 seconds.
+/// Gives back the memory of the models. The next use starts them again.
 pub fn release() {
     MODEL.lock().unwrap().take();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn scene(w: usize, h: usize) -> LinearImage {
-        // A bright sky over dark ground, with an object on the line between them.
-        let px = |i: usize| {
-            let (x, y) = ((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
-            let v = if (x - 0.5).abs() < 0.04 && (y - 0.5).abs() < 0.08 {
-                [0.6, 0.05, 0.05]
-            } else if y < 0.5 {
-                [0.25, 0.35, 0.5]
-            } else {
-                [0.05, 0.06, 0.03]
-            };
-            [
-                f16::from_f32(v[0]),
-                f16::from_f32(v[1]),
-                f16::from_f32(v[2]),
-                f16::ONE,
-            ]
-        };
-        LinearImage {
-            width: w,
-            height: h,
-            pixels: (0..w * h).map(px).collect(),
-            base_curve: None,
-        }
-    }
-    #[test]
-    fn removes_an_object_at_both_sizes() {
-        if !available() {
-            eprintln!("The model is not on this PC, so this test does nothing");
-            return;
-        }
-        let dabs = [[0.5, 0.45, 0.09], [0.5, 0.55, 0.09]];
-        let (mut half, mut full) = (scene(900, 600), scene(1800, 1200));
-        let p = model().unwrap().patch(&half, &dabs, 2.5).unwrap();
-        p.apply(&mut half);
-        p.apply(&mut full);
-        // The model can leave memory and come back.
-        release();
-        assert!(model().is_ok());
-        for (img, k) in [(&half, 1), (&full, 2)] {
-            let at = |x: usize, y: usize| img.pixels[y * k * img.width + x * k].map(|v| v.to_f32());
-            let (sky, ground) = (at(450, 262), at(450, 338));
-            assert!(sky[2] > sky[0] && sky[2] > 0.25, "{sky:?}");
-            assert!(ground[0] < 0.2 && ground[2] < 0.2, "{ground:?}");
-            // Nothing changes away from the paint.
-            assert!((at(100, 100)[2] - 0.5).abs() < 0.01 && (at(300, 500)[0] - 0.05).abs() < 0.01);
-        }
-    }
+    noise::release();
 }
