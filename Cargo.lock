@@ -2775,10 +2775,12 @@ dependencies = [
  "half",
  "image",
  "kamadak-exif",
+ "photo-ai",
  "photo-core",
  "photo-decode",
  "photo-fill",
  "photo-render",
+ "rayon",
  "tempfile",
 ]
 

@@ -1205,7 +1205,16 @@ impl App {
                 let task = path.map_or(Task::RawNoise, |p| photo_ai::models::noise_in(&p));
                 model_head(ui, a, "AI noise reduction", task);
                 if photo_ai::available(task) {
-                    d.rows(ui, &[Param::AiNoise], "AI noise");
+                    let row = ui.scope(|ui| d.rows(ui, &[Param::AiNoise], "AI noise"));
+                    // The model needs most of a second to start. Do that while the mouse comes closer.
+                    let near = ui.rect_contains_pointer(row.response.rect);
+                    if near
+                        && !std::mem::replace(&mut a.ui.near_noise, near)
+                        && let Some(p) = a.cur.and_then(|c| a.photo(c)).filter(|p| !p.online)
+                    {
+                        photo_ai::warm(&p.path);
+                    }
+                    a.ui.near_noise = near;
                 } else {
                     let tip = "Free models that run on this computer. Your photos stay here.";
                     if line_button(ui, "Add an AI model").hint(tip).clicked() {

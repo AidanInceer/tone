@@ -119,6 +119,8 @@ pub struct Ui2 {
     pub wash: usize,
     /** Trays that are closed. */
     pub closed: HashSet<&'static str>,
+    /** The mouse is on the slider for AI noise reduction. */
+    pub near_noise: bool,
     pub heal_size: f32,
     /** Fill the next object with the model. */
     pub heal_ai: bool,
@@ -458,6 +460,7 @@ impl App {
                 overlay: 0,
                 wash: 3,
                 closed: HashSet::new(),
+                near_noise: false,
                 heal_size: 4.0,
                 heal_ai: false,
                 adjusted: -9.0,
@@ -1414,11 +1417,21 @@ impl App {
     /// Gives back memory that is not needed any more.
     fn free_memory(&mut self) {
         // The clean copy of a photo is large. Keep it only while its strength can change.
-        let used = self
-            .cur
-            .is_some_and(|c| Base::of(&self.edit_of(c)).noise > 0.0);
-        if !used && self.work.long_job.is_none() {
-            photo_ai::release_noise();
+        let base = self.cur.map(|c| Base::of(&self.edit_of(c)));
+        let base = base.filter(|_| self.mode == Mode::Edit).unwrap_or_default();
+        // An export can need the last photo again, but the model comes back quickly.
+        let wait = photo_ai::rest();
+        if let Some(w) = wait {
+            self.ctx.request_repaint_after(w);
+        }
+        if self.work.long_job.is_none() {
+            if base == Base::default() {
+                photo_fill::release();
+            }
+            // The user can be on the way to the slider, so a model that just started stays a moment.
+            if wait.is_none() && base.noise == 0.0 {
+                photo_ai::release_noise();
+            }
         }
         if self.backup.as_ref().is_some_and(|b| b.is_finished())
             && let Ok(Err(e)) = self.backup.take().unwrap().join()

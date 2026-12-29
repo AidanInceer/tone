@@ -10,7 +10,7 @@ use photo_decode::{LinearImage, Quality};
 use rayon::prelude::*;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -103,7 +103,7 @@ impl Base {
     ) -> anyhow::Result<(LinearImage, Option<anyhow::Error>)> {
         let failed = std::cell::Cell::new(None);
         let get = |q| {
-            let mut img = photo_decode::load(path, q)?;
+            let mut img = decoded(path, q, *self != Self::default())?;
             if let Err(e) = photo_ai::reduce_noise(path, &mut img, self.noise) {
                 failed.set(Some(e));
             }
@@ -124,6 +124,41 @@ impl Base {
         };
         remove_all(&mut img, &name, &self.gone, half)?;
         Ok((img, failed.take()))
+    }
+}
+/// The last photo without edits, at half size.
+static PLAIN: Mutex<Option<(PathBuf, LinearImage)>> = Mutex::new(None);
+/// Reads a photo. With `keep`, the half size stays in memory, because its edits often change again.
+fn decoded(path: &Path, q: Quality, keep: bool) -> anyhow::Result<LinearImage> {
+    if q != Quality::Half || !keep {
+        return photo_decode::load(path, q);
+    }
+    let copy = |i: &LinearImage| {
+        let mut pixels = vec![[f16::ZERO; 4]; i.pixels.len()];
+        let parts = pixels
+            .par_chunks_mut(1 << 16)
+            .zip(i.pixels.par_chunks(1 << 16));
+        parts.for_each(|(a, b)| a.copy_from_slice(b));
+        LinearImage {
+            width: i.width,
+            height: i.height,
+            pixels,
+            base_curve: i.base_curve.clone(),
+        }
+    };
+    if let Some((p, i)) = &*PLAIN.lock().unwrap_or_else(|e| e.into_inner())
+        && p == path
+    {
+        return Ok(copy(i));
+    }
+    let img = photo_decode::load(path, q)?;
+    *PLAIN.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.into(), copy(&img)));
+    Ok(img)
+}
+/// Gives back the memory of the last photo.
+pub fn release() {
+    if let Ok(mut p) = PLAIN.try_lock() {
+        p.take();
     }
 }
 /// One number for a list of removals. 0 for an empty list.

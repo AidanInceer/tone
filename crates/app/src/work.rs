@@ -389,12 +389,13 @@ impl Workers {
             self.r.clone(),
             self.stop.clone(),
         );
-        // Two at a time: one decodes while the other writes. More would use too much memory at full size.
+        // Three at a time: they wait for each other at the processor and the graphics card. More would need
+        // too much memory at full size, and are not faster.
         let left = Arc::new(Mutex::new((items.into_iter(), 0usize, Vec::new())));
         let set = Arc::new(set);
         thread::spawn(move || {
             thread::scope(|s| {
-                for _ in 0..2 {
+                for _ in 0..3 {
                     s.spawn(|| {
                         while !stop.load(Ordering::Relaxed) {
                             let Some(i) = left.lock().unwrap().0.next() else {
@@ -496,7 +497,9 @@ fn thumb(
         ));
     };
     let mut i = linear(&i);
-    let gone = e.effective().removals;
+    let mut gone = e.effective().removals;
+    // A model is not worth its time for so small a picture.
+    gone.iter_mut().for_each(|r| r.ai = false);
     photo_fill::remove_all(
         &mut i,
         std::path::Path::new(&format!("thumb {id}")),

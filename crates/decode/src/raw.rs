@@ -1,7 +1,7 @@
 //! RAW decoding with `rawler`, plus our own demosaic, which writes straight to half floats.
 use crate::{LinearImage, Metadata, Quality, srgb_to_linear};
 use anyhow::{Context, Result, anyhow, bail};
-use half::f16;
+use half::{f16, slice::HalfFloatSliceExt};
 use image::{DynamicImage, ImageFormat, metadata::Orientation};
 use rawler::{
     RawImage, RawImageData,
@@ -26,7 +26,7 @@ pub struct Mosaic {
     pub planes: [Vec<f32>; 4],
 }
 /// Turns sensor values into camera colours at twice the width and height, row by row.
-pub type Denoise<'a> = &'a dyn Fn(&Mosaic) -> Result<Vec<[f32; 3]>>;
+pub type Denoise<'a> = &'a dyn Fn(&Mosaic) -> Result<Vec<[f16; 3]>>;
 
 /// Loads a photo at full size and lets `f` remove the noise before any other step.
 /// It returns `None` for sensors that are not RGB Bayer.
@@ -174,30 +174,67 @@ impl Bayer<'_> {
             let x = (i % self.w).saturating_sub(rx).min(w * 2 - 1);
             let y = (i / self.w).saturating_sub(ry).min(h * 2 - 1);
             let c = out[y * w * 2 + x];
-            self.out(std::array::from_fn(|k| (c[k] * wb[k]).clamp(0.0, 1.0)))
+            self.out(std::array::from_fn(|k| {
+                (c[k].to_f32() * wb[k]).clamp(0.0, 1.0)
+            }))
         });
         Ok((self.w, self.h, px.collect()))
+    }
+    /// One row of values with black taken off and white balance, from the column `from` on.
+    fn values(&self, y: usize, from: usize, out: &mut [f32]) {
+        let row = &self.data[y * self.stride..][..self.stride];
+        let of = |x: usize| (self.black[y & 1][x & 1], self.gain[y & 1][x & 1]);
+        let (a, b) = (of(from), of(from + 1));
+        let one = |v: u16, k: (f32, f32)| ((v as f32 - k.0) * k.1).min(1.0);
+        let n = out.len();
+        let row = &row[from..from + n];
+        // Two at a time, because neighbours have their own black and gain. The compiler does many at once.
+        let (o, r) = (out.as_chunks_mut::<2>(), row.as_chunks::<2>());
+        for (o, r) in o.0.iter_mut().zip(r.0) {
+            *o = [one(r[0], a), one(r[1], b)];
+        }
+        if let (Some(o), Some(r)) = (o.1.first_mut(), r.1.first()) {
+            *o = one(*r, a);
+        }
+    }
+    /// Camera colours to the working space, as half floats for a full row.
+    fn finish(&self, c: &[[f32; 3]], wide: &mut [[f32; 4]], out: &mut [[f16; 4]]) {
+        let m = &self.matrix;
+        for (w, c) in wide.iter_mut().zip(c) {
+            let f = |r: usize| m[r][0] * c[0] + m[r][1] * c[1] + m[r][2] * c[2];
+            *w = [f(0), f(1), f(2), 1.0];
+        }
+        out.as_flattened_mut()
+            .convert_from_f32_slice(wide.as_flattened());
     }
     /// One pixel from each 2 x 2 block. No interpolation, so it is fast and clean.
     fn half(&self) -> (usize, usize, Vec<[f16; 4]>) {
         let (w, h) = (self.w / 2, self.h / 2);
         let mut px = vec![[f16::ZERO; 4]; w * h];
-        px.par_chunks_exact_mut(w).enumerate().for_each(|(y, row)| {
-            for (x, p) in row.iter_mut().enumerate() {
-                let (sx, sy) = (self.x0 + x * 2, self.y0 + y * 2);
-                let mut c = [0.0; 3];
-                for dy in 0..2 {
-                    for dx in 0..2 {
-                        let k = self.colour[(sy + dy) & 1][(sx + dx) & 1];
-                        c[k] += self.at(sx + dx, sy + dy) * if k == 1 { 0.5 } else { 1.0 };
+        px.par_chunks_mut(w * BAND)
+            .enumerate()
+            .for_each(|(band, rows)| {
+                let mut v = [vec![0f32; w * 2], vec![0f32; w * 2]];
+                let (mut c, mut wide) = (vec![[0f32; 3]; w], vec![[0f32; 4]; w]);
+                for (n, out) in rows.chunks_exact_mut(w).enumerate() {
+                    let sy = self.y0 + (band * BAND + n) * 2;
+                    self.values(sy, self.x0, &mut v[0]);
+                    self.values(sy + 1, self.x0, &mut v[1]);
+                    let kind = |d: usize| self.colour[(sy + d / 2) & 1][(self.x0 + d % 2) & 1];
+                    let kinds: [usize; 4] = std::array::from_fn(kind);
+                    let (a, b) = (v[0].as_chunks::<2>().0, v[1].as_chunks::<2>().0);
+                    for ((c, a), b) in c.iter_mut().zip(a).zip(b) {
+                        *c = [0.0; 3];
+                        for (k, v) in kinds.into_iter().zip([a[0], a[1], b[0], b[1]]) {
+                            c[k] += v * if k == 1 { 0.5 } else { 1.0 };
+                        }
                     }
+                    self.finish(&c, &mut wide, out);
                 }
-                *p = self.out(c);
-            }
-        });
+            });
         (w, h, px)
     }
-    /// Malvar-He-Cutler interpolation (gradient-corrected linear, 5 x 5).
+    /// Demosaic after Malvar, He and Cutler: linear, five by five, sharp and cheap.
     fn full(&self) -> (usize, usize, Vec<[f16; 4]>) {
         let mut px = vec![[f16::ZERO; 4]; self.w * self.h];
         let mirror = |v: isize, n: usize| -> usize {
@@ -211,46 +248,72 @@ impl Bayer<'_> {
             };
             v as usize
         };
-        px.par_chunks_exact_mut(self.w)
+        let w = self.w;
+        px.par_chunks_mut(w * BAND)
             .enumerate()
-            .for_each(|(y, row)| {
-                let sy = self.y0 + y;
-                let ys: [usize; 5] =
-                    std::array::from_fn(|i| mirror(sy as isize + i as isize - 2, self.rows));
-                for (x, p) in row.iter_mut().enumerate() {
-                    let sx = self.x0 + x;
-                    let edge = sx < 2 || sx + 2 >= self.stride;
-                    let xs: [usize; 5] = if edge {
-                        std::array::from_fn(|i| mirror(sx as isize + i as isize - 2, self.stride))
+            .for_each(|(band, rows)| {
+                // Rows of values with two more on each side. Each one is made once and used five times.
+                let make = |y: isize| {
+                    let sy = mirror(self.y0 as isize + y, self.rows);
+                    let mut v = vec![0f32; w + 4];
+                    let from = self.x0 as isize - 2;
+                    if from >= 0 && from as usize + w + 4 <= self.stride {
+                        self.values(sy, from as usize, &mut v);
                     } else {
-                        [sx - 2, sx - 1, sx, sx + 1, sx + 2]
-                    };
-                    let g = |dx: usize, dy: usize| self.at(xs[dx], ys[dy]);
-                    let c = g(2, 2);
-                    let cross1 = g(1, 2) + g(3, 2) + g(2, 1) + g(2, 3);
-                    let h2 = g(0, 2) + g(4, 2);
-                    let v2 = g(2, 0) + g(2, 4);
-                    let k = self.colour[sy & 1][sx & 1];
-                    let mut o = [0.0f32; 3];
-                    o[k] = c;
-                    let diag = g(1, 1) + g(3, 1) + g(1, 3) + g(3, 3);
-                    if k == 1 {
-                        let row_colour = self.colour[sy & 1][(sx + 1) & 1];
-                        let along_row =
-                            (5.0 * c + 4.0 * (g(1, 2) + g(3, 2)) - diag - h2 + 0.5 * v2) / 8.0;
-                        let along_col =
-                            (5.0 * c + 4.0 * (g(2, 1) + g(2, 3)) - diag - v2 + 0.5 * h2) / 8.0;
-                        o[row_colour] = along_row;
-                        o[2 - row_colour] = along_col;
-                    } else {
-                        o[1] = (4.0 * c + 2.0 * cross1 - h2 - v2) / 8.0;
-                        o[2 - k] = (6.0 * c + 2.0 * diag - 1.5 * (h2 + v2)) / 8.0;
+                        for (i, v) in v.iter_mut().enumerate() {
+                            *v = self.at(mirror(from + i as isize, self.stride), sy);
+                        }
                     }
-                    *p = self.out(o.map(|v| v.clamp(0.0, 1.0)));
+                    v
+                };
+                let first = (band * BAND) as isize;
+                let mut five: std::collections::VecDeque<Vec<f32>> =
+                    (first - 2..first + 2).map(make).collect();
+                let (mut c, mut wide) = (vec![[0f32; 3]; w], vec![[0f32; 4]; w]);
+                for (n, out) in rows.chunks_exact_mut(w).enumerate() {
+                    let y = first as usize + n;
+                    five.push_back(make(y as isize + 2));
+                    let sy = self.y0 + y;
+                    let r: [&[f32]; 5] = std::array::from_fn(|i| &five[i][..w + 4]);
+                    for side in 0..2 {
+                        let k = self.colour[sy & 1][(self.x0 + side) & 1];
+                        let next = self.colour[sy & 1][(self.x0 + side + 1) & 1];
+                        for x in (side..w).step_by(2) {
+                            let g: [&[f32; 5]; 5] =
+                                std::array::from_fn(|i| r[i][x..].first_chunk().unwrap());
+                            c[x] = colours(g, k, next);
+                        }
+                    }
+                    self.finish(&c, &mut wide, out);
+                    five.pop_front();
                 }
             });
         (self.w, self.h, px)
     }
+}
+/// Rows that one processor core does at a time.
+const BAND: usize = 32;
+/// The three colours of the pixel in the middle. It has the colour `k` itself, and the pixels next to
+/// it in the row have the colour `next`.
+#[inline(always)]
+fn colours(g: [&[f32; 5]; 5], k: usize, next: usize) -> [f32; 3] {
+    let c = g[2][2];
+    let h2 = g[2][0] + g[2][4];
+    let v2 = g[0][2] + g[4][2];
+    let diag = g[1][1] + g[1][3] + g[3][1] + g[3][3];
+    let mut o = [0.0f32; 3];
+    o[k] = c;
+    if k == 1 {
+        let along_row = (5.0 * c + 4.0 * (g[2][1] + g[2][3]) - diag - h2 + 0.5 * v2) / 8.0;
+        let along_col = (5.0 * c + 4.0 * (g[1][2] + g[3][2]) - diag - v2 + 0.5 * h2) / 8.0;
+        o[next] = along_row;
+        o[2 - next] = along_col;
+    } else {
+        let cross1 = g[2][1] + g[2][3] + g[1][2] + g[3][2];
+        o[1] = (4.0 * c + 2.0 * cross1 - h2 - v2) / 8.0;
+        o[2 - k] = (6.0 * c + 2.0 * diag - 1.5 * (h2 + v2)) / 8.0;
+    }
+    o.map(|v| v.clamp(0.0, 1.0))
 }
 
 /// Sensors that are not RGB Bayer (X-Trans, four-colour, linear DNG) use the library's own path.
@@ -363,20 +426,40 @@ fn upright(img: &mut LinearImage, o: u16) {
     let (nw, nh) = if o >= 5 { (h, w) } else { (w, h) };
     let src = &img.pixels;
     let mut out = vec![[f16::ZERO; 4]; nw * nh];
-    out.par_chunks_exact_mut(nw)
+    // Small squares, because each row of the result reads a column of the source.
+    const SQUARE: usize = 32;
+    out.par_chunks_mut(nw * SQUARE)
         .enumerate()
-        .for_each(|(y, row)| {
-            for (x, p) in row.iter_mut().enumerate() {
-                let (sx, sy) = match o {
-                    2 => (w - 1 - x, y),
-                    3 => (w - 1 - x, h - 1 - y),
-                    4 => (x, h - 1 - y),
-                    5 => (y, x),
-                    6 => (y, h - 1 - x),
-                    7 => (w - 1 - y, h - 1 - x),
-                    _ => (w - 1 - y, x),
-                };
-                *p = src[sy * w + sx];
+        .for_each(|(band, rows)| {
+            for x0 in (0..nw).step_by(SQUARE) {
+                for (n, row) in rows.chunks_exact_mut(nw).enumerate() {
+                    let y = band * SQUARE + n;
+                    // Where the first pixel comes from, and the step to the next one.
+                    let from = |x: usize| {
+                        let (sx, sy) = match o {
+                            2 => (w - 1 - x, y),
+                            3 => (w - 1 - x, h - 1 - y),
+                            4 => (x, h - 1 - y),
+                            5 => (y, x),
+                            6 => (y, h - 1 - x),
+                            7 => (w - 1 - y, h - 1 - x),
+                            _ => (w - 1 - y, x),
+                        };
+                        sy * w + sx
+                    };
+                    let end = (x0 + SQUARE).min(nw);
+                    let first = from(x0);
+                    let step = if end - x0 > 1 {
+                        from(x0 + 1) as isize - first as isize
+                    } else {
+                        0
+                    };
+                    let mut at = first as isize;
+                    for p in &mut row[x0..end] {
+                        *p = src[at as usize];
+                        at += step;
+                    }
+                }
             }
         });
     (img.width, img.height, img.pixels) = (nw, nh, out);
@@ -593,6 +676,34 @@ fn match_curve(img: &LinearImage, j: &image::RgbImage) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn turns_photos_as_the_camera_says() {
+        // 1 2 3 / 4 5 6, and what each orientation makes of it.
+        let want: [(u16, usize, [u8; 6]); 7] = [
+            (2, 3, [3, 2, 1, 6, 5, 4]),
+            (3, 3, [6, 5, 4, 3, 2, 1]),
+            (4, 3, [4, 5, 6, 1, 2, 3]),
+            (5, 2, [1, 4, 2, 5, 3, 6]),
+            (6, 2, [4, 1, 5, 2, 6, 3]),
+            (7, 2, [6, 3, 5, 2, 4, 1]),
+            (8, 2, [3, 6, 2, 5, 1, 4]),
+        ];
+        for (o, width, v) in want {
+            let mut i = LinearImage {
+                width: 3,
+                height: 2,
+                pixels: (1..=6u8).map(|v| [f16::from_f32(v as f32); 4]).collect(),
+                base_curve: None,
+            };
+            upright(&mut i, o);
+            let got: Vec<u8> = i.pixels.iter().map(|p| p[0].to_f32() as u8).collect();
+            assert_eq!(
+                (i.width, got.as_slice()),
+                (width, &v[..]),
+                "orientation {o}"
+            );
+        }
+    }
     #[test]
     fn inverse() {
         let m = [[1.0, 0.2, 0.0], [0.1, 0.9, 0.3], [0.0, 0.1, 1.1]];

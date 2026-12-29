@@ -7,6 +7,7 @@ use image::{
 use photo_core::EditState;
 use photo_decode::{Metadata, Quality};
 use photo_render::{Renderer, View};
+use rayon::prelude::*;
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -110,13 +111,8 @@ fn write(file: File, px: &[u8], (w, h): (u32, u32), set: &Settings, meta: &Metad
     };
     match set.format {
         Format::Jpeg => {
-            let mut e = JpegEncoder::new_with_quality(&mut f, set.quality);
-            if set.camera_data
-                && let Ok(x) = exif_block(meta)
-            {
-                e.set_exif_metadata(x)?;
-            }
-            e.write_image(&rgb(), w, h, ExtendedColorType::Rgb8)?
+            let exif = set.camera_data.then(|| exif_block(meta).ok()).flatten();
+            jpeg(&mut f, px, (w, h), set.quality, exif)?
         }
         Format::Png => {
             PngEncoder::new(&mut f).write_image(&rgb(), w, h, ExtendedColorType::Rgb8)?
@@ -145,6 +141,81 @@ fn write(file: File, px: &[u8], (w, h): (u32, u32), set: &Settings, meta: &Metad
     }
     f.flush()?;
     Ok(f.into_inner().map_err(|e| e.into_error())?.sync_all()?)
+}
+/// Writes a JPEG from pixels with four bytes each. All processor cores work on it: each one writes some
+/// rows as a small JPEG, and the parts are joined with the restart marks that the format has for this.
+pub fn jpeg(
+    out: &mut impl Write,
+    px: &[u8],
+    (w, h): (u32, u32),
+    quality: u8,
+    exif: Option<Vec<u8>>,
+) -> Result<()> {
+    // Blocks of 8 x 8 pixels. The format counts them with 16 bits between two marks.
+    anyhow::ensure!(
+        w.max(h) < 65536,
+        "A JPEG can have 65535 pixels on a side at most"
+    );
+    let across = w.div_ceil(8);
+    let most = (65535 / across).max(1);
+    let down = h.div_ceil(8).div_ceil(48).clamp(1, most);
+    let rows = down * 8;
+    let part = |(n, p): (usize, &[u8])| -> Result<Vec<u8>> {
+        let rgb: Vec<u8> = p
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]])
+            .collect();
+        let mut v = Vec::with_capacity(rgb.len() / 6);
+        let mut e = JpegEncoder::new_with_quality(&mut v, quality);
+        if let Some(x) = exif.as_ref().filter(|_| n == 0) {
+            e.set_exif_metadata(x.clone())?;
+        }
+        e.write_image(&rgb, w, (p.len() / 4) as u32 / w, ExtendedColorType::Rgb8)?;
+        Ok(v)
+    };
+    let parts: Vec<Vec<u8>> = px
+        .par_chunks((w * rows * 4) as usize)
+        .enumerate()
+        .map(part)
+        .collect::<Result<_>>()?;
+    for (n, p) in parts.iter().enumerate() {
+        let (size, scan) = marks(p).context("A part of the JPEG is broken")?;
+        let picture = &p[scan..p.len() - 2];
+        if n == 0 {
+            // The first part has the header. It gets the full height, and the distance between two marks.
+            let start = p[..scan].windows(2).rposition(|m| m == [0xff, 0xda]);
+            let start = start.context("A part of the JPEG is broken")?;
+            let mut head = p[..start].to_vec();
+            head[size + 5..size + 7].copy_from_slice(&(h as u16).to_be_bytes());
+            out.write_all(&head)?;
+            out.write_all(&[0xff, 0xdd, 0, 4])?;
+            out.write_all(&((across * down) as u16).to_be_bytes())?;
+            out.write_all(&p[start..scan])?;
+        } else {
+            out.write_all(&[0xff, 0xd0 + (n as u8 - 1) % 8])?;
+        }
+        out.write_all(picture)?;
+    }
+    Ok(out.write_all(&[0xff, 0xd9])?)
+}
+/// Where the size and the picture itself start in a JPEG.
+fn marks(p: &[u8]) -> Option<(usize, usize)> {
+    let (mut at, mut size) = (2, None);
+    loop {
+        let (mark, len) = (
+            *p.get(at + 1)?,
+            u16::from_be_bytes([*p.get(at + 2)?, *p.get(at + 3)?]),
+        );
+        if mark == 0xc0 {
+            size = Some(at);
+        }
+        at += 2 + len as usize;
+        if mark == 0xda {
+            return Some((size?, at));
+        }
+    }
 }
 fn exif_block(m: &Metadata) -> Result<Vec<u8>> {
     use exif::{Field, In, Rational, Tag, Value};
@@ -229,6 +300,37 @@ fn unused(path: &Path) -> Result<(PathBuf, File)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_jpeg_in_parts_is_the_same_picture() {
+        for (w, h) in [(1500u32, 1001u32), (33, 7), (8, 700), (9000, 90)] {
+            let px: Vec<u8> = (0..w * h)
+                .flat_map(|i| {
+                    let (x, y) = (i % w, i / w);
+                    [
+                        (x * 255 / w) as u8,
+                        (y * 255 / h) as u8,
+                        ((x / 9 + y / 7) % 2 * 200) as u8,
+                        255,
+                    ]
+                })
+                .collect();
+            let mut v = vec![];
+            jpeg(&mut v, &px, (w, h), 90, None).unwrap();
+            let rgb: Vec<u8> = px
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|p| [p[0], p[1], p[2]])
+                .collect();
+            let mut whole = vec![];
+            JpegEncoder::new_with_quality(&mut whole, 90)
+                .write_image(&rgb, w, h, ExtendedColorType::Rgb8)
+                .unwrap();
+            let open = |v: &[u8]| image::load_from_memory(v).unwrap().into_rgb8();
+            assert_eq!(open(&v).dimensions(), (w, h));
+            assert!(open(&v) == open(&whole), "{w} x {h}");
+        }
+    }
     use photo_core::Param;
     #[test]
     fn names() {

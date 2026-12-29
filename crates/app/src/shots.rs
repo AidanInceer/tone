@@ -1364,41 +1364,260 @@ fn tour() -> Vec<Do> {
 }
 /// When the program started.
 pub static BORN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-/// Speed and memory with a copy of a real library (PHOTO_BENCH). The log gets the results.
-fn bench() -> Vec<Do> {
+fn log(a: &mut App, t: String) {
+    a.shots.log.push(t);
+}
+/// Time since the last mark.
+fn lap(a: &mut App, what: &str) {
+    let now = Instant::now();
+    let d = now - a.shots.mark.replace(now).unwrap_or(now);
+    log(a, format!("{what}: {:.0} ms", d.as_secs_f64() * 1e3));
+}
+/// Stands still, so that a program outside can read the memory use.
+fn hold(a: &mut App, what: &str) {
+    let f = std::env::var_os("PHOTO_SHOTS").unwrap();
+    let _ = std::fs::write(PathBuf::from(f).join("phase.txt"), what);
+    std::thread::sleep(std::time::Duration::from_millis(2600));
+    a.shots.mark = Some(Instant::now());
+    a.shots.times.clear();
+}
+/// The slowest frames since the last hold.
+fn frames(a: &mut App, what: &str) {
+    let mut v = std::mem::take(&mut a.shots.times);
+    v.sort_by(f32::total_cmp);
+    if let Some(top) = v.last().copied() {
+        let at = |k: f32| v[((v.len() - 1) as f32 * k) as usize] * 1e3;
+        let (n, mid, slow, top) = (v.len(), at(0.5), at(0.95), top * 1e3);
+        log(
+            a,
+            format!(
+                "{what}: {n} frames, middle {mid:.2} ms, slow {slow:.2} ms, slowest {top:.1} ms"
+            ),
+        );
+    }
+}
+/// The same for the tools, AI, export and Settings (PHOTO_BENCH2).
+fn bench_tools() -> Vec<Do> {
     use Do::*;
-    fn log(a: &mut App, t: String) {
-        a.shots.log.push(t);
-    }
-    /// Time since the last mark.
-    fn lap(a: &mut App, what: &str) {
-        let now = Instant::now();
-        let d = now - a.shots.mark.replace(now).unwrap_or(now);
-        log(a, format!("{what}: {:.0} ms", d.as_secs_f64() * 1e3));
-    }
-    /// Stands still, so that a program outside can read the memory use.
-    fn hold(a: &mut App, what: &str) {
-        let f = std::env::var_os("PHOTO_SHOTS").unwrap();
-        let _ = std::fs::write(PathBuf::from(f).join("phase.txt"), what);
-        std::thread::sleep(std::time::Duration::from_millis(2600));
+    use photo_core::params::{MaskShape, Removal};
+    fn start(a: &mut App) {
         a.shots.mark = Some(Instant::now());
         a.shots.times.clear();
     }
-    /// The slowest frames since the last hold.
-    fn frames(a: &mut App, what: &str) {
-        let mut v = std::mem::take(&mut a.shots.times);
-        v.sort_by(f32::total_cmp);
-        if let Some(top) = v.last().copied() {
-            let at = |k: f32| v[((v.len() - 1) as f32 * k) as usize] * 1e3;
-            let (n, mid, slow, top) = (v.len(), at(0.5), at(0.95), top * 1e3);
-            log(
-                a,
-                format!(
-                    "{what}: {n} frames, middle {mid:.2} ms, slow {slow:.2} ms, slowest {top:.1} ms"
-                ),
-            );
-        }
+    fn run(a: &mut App) {
+        start(a);
+        a.shots.frames = Some((a.frame, Instant::now()));
     }
+    fn timed(a: &mut App, what: &str, f: impl FnOnce(&mut App)) {
+        let t = Instant::now();
+        f(a);
+        log(
+            a,
+            format!("{what}: {:.1} ms", t.elapsed().as_secs_f64() * 1e3),
+        );
+    }
+    fn page(a: &mut App, p: crate::settings::Page) {
+        a.settings.page = p;
+        a.dialog = Some(Dialog::Settings);
+        start(a);
+    }
+    use crate::settings::Page;
+    vec![
+        Settle,
+        Call("library", |a| {
+            a.view = View::Days;
+            a.source = Source::All;
+            timed(a, "make the list of all photos", |a| drop(a.list()));
+            timed(a, "arrange the projects", |a| a.arrange().unwrap());
+            a.source = Source::Project("Framed".into());
+            a.sel = a.list().into_iter().collect();
+            start(a);
+        }),
+        Wait(100),
+        Call("project", |a| {
+            frames(a, "library, a project with 35 chosen photos");
+            a.source = Source::All;
+            a.sel = a.list().into_iter().collect();
+            start(a);
+        }),
+        Wait(100),
+        Call("all", |a| {
+            frames(a, "library, all photos chosen");
+            a.sel.clear();
+            a.filter = Filter::Stars;
+            start(a);
+        }),
+        Wait(60),
+        Call("filter", |a| {
+            frames(a, "library, a filter");
+            a.filter = Filter::All;
+            a.view = View::Folders;
+            start(a);
+        }),
+        Wait(60),
+        Call("folders", |a| {
+            frames(a, "projects page");
+            a.view = View::Days;
+            a.source = Source::Project("Framed".into());
+            let ids = a.list();
+            let e = a.edit_of(ids[0]).with(Param::Exposure, 0.2);
+            start(a);
+            timed(a, "a preset on 35 photos", |a| {
+                a.preset(&ids, "Test", &e);
+            });
+        }),
+        Settle,
+        Call("bulk", |a| {
+            lap(a, "until all 35 pictures are new");
+            a.undo(false);
+        }),
+        Settle,
+        Call("open", |a| {
+            let id = a.photos.iter().find(|p| p.name() == "IMG_2039").unwrap().id;
+            a.open(id);
+        }),
+        Sharp,
+        Settle,
+        Wait(20),
+        Call("adjust", |a| {
+            a.ui.open = Section::ALL.into_iter().collect();
+            start(a);
+        }),
+        Wait(100),
+        Call("panels", |a| {
+            frames(a, "edit, all sections open, standing still");
+            a.ui.open = [Section::Light].into();
+            a.tool(Tool::Crop);
+            start(a);
+        }),
+        Wait(100),
+        Call("crop", |a| {
+            frames(a, "crop");
+            timed(a, "straighten", |a| a.auto_straight(true));
+            a.tool(Tool::Mask);
+            for (y, r) in [(0.3, 0.2), (0.5, 0.3), (0.7, 0.25)] {
+                let (centre, radius) = ([0.5, y], [r, r]);
+                a.add_mask(MaskShape::Radial { centre, radius }, Some("Test"));
+            }
+            let dabs = (0..400)
+                .map(|i| [0.2 + i as f32 * 0.0015, 0.5, 0.04])
+                .collect();
+            a.add_mask(MaskShape::Brush { dabs }, Some("Brush"));
+        }),
+        Wait(10),
+        Call("run", run),
+        Frames,
+        Call("mask", |a| {
+            frames(a, "slider with 4 masks and a brush");
+            a.wip = None;
+            a.ui.compare = Compare::Split;
+            run(a);
+        }),
+        Frames,
+        Call("split", |a| {
+            frames(a, "slider, before and after");
+            a.wip = None;
+            a.ui.compare = Compare::One;
+            a.tool(Tool::Adjust);
+            hold(a, "edit, with masks");
+            let e = a.edit().with(Param::AiNoise, 80.0);
+            start(a);
+            a.set(e, "AI noise 80");
+        }),
+        Wait(2),
+        Settle,
+        Call("noise", |a| {
+            lap(a, "AI noise reduction, first time");
+            let e = a.edit().with(Param::AiNoise, 50.0);
+            a.set(e, "AI noise 50");
+        }),
+        Wait(2),
+        Settle,
+        Call("strength", |a| {
+            lap(a, "AI noise reduction, another strength");
+            hold(a, "edit, with AI noise reduction");
+            let mut e = a.edit().with(Param::AiNoise, 0.0);
+            e.removals.push(Removal {
+                dabs: vec![[0.3, 0.8, 0.03]],
+                ..Default::default()
+            });
+            start(a);
+            a.set(e, "Remove");
+        }),
+        Wait(2),
+        Settle,
+        Call("remove", |a| {
+            lap(a, "remove an object, from the photo");
+            let mut e = a.edit();
+            e.removals[0].ai = true;
+            a.set(e, "Remove with AI");
+        }),
+        Wait(2),
+        Settle,
+        Call("remove ai", |a| {
+            lap(a, "remove an object, with AI");
+            let ids: Vec<i64> = a
+                .photos
+                .iter()
+                .filter(|p| p.trip == "Framed")
+                .map(|p| p.id)
+                .take(6)
+                .collect();
+            let set = photo_export::Settings {
+                folder: PathBuf::from(std::env::var_os("PHOTO_SHOTS").unwrap()).join("out"),
+                format: photo_export::Format::Jpeg,
+                quality: 90,
+                long_edge: None,
+                template: "{name}".into(),
+                camera_data: true,
+            };
+            let items = ids
+                .iter()
+                .map(|i| crate::work::ExportItem {
+                    path: a.photo(*i).unwrap().path.clone(),
+                    edit: a.edit_of(*i),
+                    stem: format!("p{i}"),
+                })
+                .collect();
+            start(a);
+            a.work.export(items, set);
+        }),
+        Settle,
+        Call("export", |a| {
+            lap(a, "export 6 full-size photos");
+            hold(a, "after the export");
+        }),
+        Wait(5),
+        Call("open settings", |a| page(a, Page::General)),
+        Wait(80),
+        Call("general", |a| {
+            frames(a, "settings, general");
+            page(a, Page::Themes);
+        }),
+        Wait(80),
+        Call("themes", |a| {
+            frames(a, "settings, themes");
+            page(a, Page::Models);
+        }),
+        Wait(80),
+        Call("models", |a| {
+            frames(a, "settings, AI models");
+            a.dialog = None;
+            timed(a, "change the theme", |a| a.toggle_theme());
+            start(a);
+            a.library();
+        }),
+        Settle,
+        Call("end", |a| {
+            hold(a, "library, at the end");
+            a.shots.times.clear();
+        }),
+        Quit,
+    ]
+}
+/// Speed and memory with a copy of a real library (PHOTO_BENCH). The log gets the results.
+fn bench() -> Vec<Do> {
+    use Do::*;
     fn go(a: &mut App, d: isize) {
         a.shots.mark = Some(Instant::now());
         a.step(d);
@@ -1762,7 +1981,9 @@ pub fn run(a: &mut App, ctx: &Context) {
     if a.shots.steps.is_none() {
         let _ = std::fs::create_dir_all(&dir);
         a.ctx.set_theme(Theme::Dark);
-        a.shots.steps = Some(if std::env::var_os("PHOTO_BENCH").is_some() {
+        a.shots.steps = Some(if std::env::var_os("PHOTO_BENCH2").is_some() {
+            bench_tools()
+        } else if std::env::var_os("PHOTO_BENCH").is_some() {
             bench()
         } else if std::env::var_os("PHOTO_STRESS").is_some() {
             stress()

@@ -16,7 +16,7 @@ use std::{
 pub mod models;
 mod noise;
 pub use models::{Task, available};
-pub use noise::{Denoiser, reduce_noise, release as release_noise};
+pub use noise::{Denoiser, reduce_noise, release as release_noise, rest, warm};
 
 /// The model works on pictures of this size.
 const N: usize = 512;
