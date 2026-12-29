@@ -637,6 +637,28 @@ impl App {
                     let r = self.cat.set_setting("import.folder", f.trim());
                     self.check(r);
                 }
+                ui.add_space(10.0);
+                ui.label(RichText::new("Edit files").font(bold(12.5)));
+                ui.add_space(2.0);
+                let text = "Tone keeps a small file with all steps and versions of each edited photo here. If you add the photo again, its edits come back.";
+                ui.label(RichText::new(text).weak().size(11.5));
+                ui.add_space(4.0);
+                let old = self
+                    .work
+                    .edits
+                    .lock()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string();
+                let mut f = old.clone();
+                folder_row(ui, &mut f);
+                if f != old && std::path::Path::new(f.trim()).is_dir() {
+                    let r = self.cat.set_setting("edits.folder", f.trim());
+                    let r = r.and_then(|_| self.cat.write_all_edit_files_again());
+                    self.check(r);
+                    *self.work.edits.lock().unwrap() = PathBuf::from(f.trim());
+                    self.edits_due = true;
+                }
                 ui.add_space(12.0);
                 !ui.horizontal(|ui| {
                     let keys = line_button(ui, "Shortcuts").clicked();

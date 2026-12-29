@@ -2468,6 +2468,7 @@ dependencies = [
  "photo-decode",
  "rayon",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
 ]
@@ -2526,10 +2527,13 @@ dependencies = [
 name = "photo-lens"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "half",
+ "image",
  "lensfun",
  "photo-core",
  "photo-decode",
+ "photo-render",
  "rayon",
 ]
 

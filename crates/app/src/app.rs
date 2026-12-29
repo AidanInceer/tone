@@ -188,6 +188,10 @@ pub struct App {
     pub lens_default: [bool; 2],
     /** Go to the next photo after stars, a label or a flag. */
     pub advance: bool,
+    /** When edit files were last brought up to date. */
+    pub edits_at: Instant,
+    /** Something changed after that. */
+    pub edits_due: bool,
     /** A preset that shows while the mouse is over its name. */
     pub preview: Option<EditState>,
     /** When the open photo was opened. */
@@ -254,6 +258,13 @@ pub fn library_file() -> PathBuf {
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into()))
         .join("PhotoEditor")
         .join("library.db")
+}
+/// Tone's own storage for edit files.
+fn edits_folder() -> PathBuf {
+    match std::env::var_os("PHOTO_LIBRARY") {
+        Some(p) => PathBuf::from(p).with_extension("edits"),
+        None => crate::add::tone_folder().join("_Edits"),
+    }
 }
 /// Number of presets that come with Tone.
 pub const OWN_PRESETS: usize = 4;
@@ -341,8 +352,11 @@ impl App {
         let backup = std::thread::spawn(move || {
             Catalog::open(&from).and_then(|c| c.backup_before(&build, &from).map(|_| ()))
         });
+        let edits = cat
+            .setting("edits.folder")?
+            .map_or_else(edits_folder, PathBuf::from);
         let r = Arc::new(Renderer::new(rs.device.clone(), rs.queue.clone()));
-        let work = Workers::new(cc.egui_ctx.clone(), r.clone(), file);
+        let work = Workers::new(cc.egui_ctx.clone(), r.clone(), file, edits);
         let theme = match cat.setting("theme")?.as_deref() {
             Some("light") => ThemePreference::Light,
             Some("dark") => ThemePreference::Dark,
@@ -382,6 +396,9 @@ impl App {
             full_used: Instant::now(),
             lens_default,
             advance,
+            edits_at: Instant::now(),
+            // The first start writes files for all earlier edits.
+            edits_due: true,
             preview: None,
             opened: Instant::now(),
             waiting: (None, Instant::now()),
@@ -636,6 +653,7 @@ impl App {
         }
     }
     fn saved(&mut self, ids: &[i64]) {
+        self.edits_changed();
         let r = self
             .cat
             .save_histories(ids.iter().filter_map(|i| Some((*i, self.hist.get(i)?))));
@@ -845,6 +863,7 @@ impl App {
         e
     }
     pub fn rate(&mut self, n: u8) {
+        self.edits_changed();
         let ids = self.targets();
         let r = self.cat.set_rating(&ids, n);
         if self.check(r).is_some() {
@@ -865,6 +884,7 @@ impl App {
         self.go_on(&ids, n > 0);
     }
     pub fn flag(&mut self, f: i8) {
+        self.edits_changed();
         let ids = self.targets();
         let r = self.cat.set_flag(&ids, f);
         if self.check(r).is_some() {
@@ -881,6 +901,7 @@ impl App {
     }
     /// Sets a colour label, or removes it if the first photo already has it.
     pub fn label(&mut self, n: u8) {
+        self.edits_changed();
         let ids = self.targets();
         let has = ids
             .first()
@@ -1257,6 +1278,7 @@ impl App {
                     self.follow_progress(trip, done, total)
                 }
                 Msg::Followed(all) => self.followed(all),
+                Msg::EditFiles(e) => self.say(format!("Edit files: {e}")),
                 Msg::Progress { done, total } => {
                     if let Some(j) = &mut self.work.long_job {
                         (j.1, j.2) = (done, total);
@@ -1264,12 +1286,15 @@ impl App {
                 }
                 Msg::Imported(r) => {
                     self.work.long_job = None;
-                    if let Some(rep) = self.check(r) {
+                    if let Some((rep, back)) = self.check(r) {
                         let l = self.reload();
                         self.check(l);
                         let mut t = format!("Added {}", plural(rep.added.len()));
                         if rep.duplicates > 0 {
                             t += &format!(". Skipped {} already in the library", rep.duplicates);
+                        }
+                        if back > 0 {
+                            t += &format!(". {} got earlier edits back", plural(back));
                         }
                         if let Some((p, e)) = rep.failed.first() {
                             t += &format!(
@@ -1332,6 +1357,23 @@ impl App {
         }
     }
     /// Loads a photo with these objects removed, unless that is already done or under way.
+    /// Writes edit files a moment after a change, so that a moving slider does not write all the time.
+    fn keep_edit_files(&mut self) {
+        const WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+        if !self.edits_due {
+            return;
+        }
+        let since = self.edits_at.elapsed();
+        if since >= WAIT {
+            self.edits_due = false;
+            self.work.write_edits();
+        } else {
+            self.ctx.request_repaint_after(WAIT - since);
+        }
+    }
+    fn edits_changed(&mut self) {
+        (self.edits_due, self.edits_at) = (true, Instant::now());
+    }
     /// Gives back memory that is not needed any more.
     fn free_memory(&mut self) {
         if self.backup.as_ref().is_some_and(|b| b.is_finished())
@@ -1629,6 +1671,11 @@ impl App {
     }
 }
 impl eframe::App for App {
+    fn on_exit(&mut self) {
+        // The last changes, if their files are not written yet.
+        let folder = self.work.edits.lock().unwrap().clone();
+        let _ = self.cat.write_edit_files(&folder);
+    }
     #[cfg(feature = "shots")]
     fn raw_input_hook(&mut self, _: &Context, raw: &mut RawInput) {
         crate::shots::input(self, raw)
@@ -1645,6 +1692,7 @@ impl eframe::App for App {
         }
         self.messages();
         self.free_memory();
+        self.keep_edit_files();
         self.load_ahead();
         self.follow_links();
         if ctx.input(|i| i.pointer.primary_pressed()) {

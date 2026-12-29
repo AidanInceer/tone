@@ -2,6 +2,7 @@
 //! Original photos are read and copied, never changed.
 mod links;
 mod projects;
+mod sidecar;
 pub use links::{Link, SyncReport};
 pub use projects::Project;
 
@@ -140,6 +141,7 @@ impl Catalog {
             "CREATE TABLE IF NOT EXISTS hidden(path TEXT PRIMARY KEY)",
             [],
         )?;
+        Self::prepare_edit_files(&db)?;
         Ok(Self { db })
     }
     /// Copies the library to the `backups` folder the first time that a new build opens it.
@@ -300,6 +302,13 @@ impl Catalog {
         self.db
             .execute("DELETE FROM preset WHERE name = ?", [name])?;
         Ok(())
+    }
+    /// A time in seconds since 1970 as local date and time.
+    pub fn local_time(&self, at: u64) -> String {
+        let sql = "SELECT strftime('%d-%m-%Y %H:%M', ?, 'unixepoch', 'localtime')";
+        self.db
+            .query_row(sql, [at as i64], |r| r.get(0))
+            .unwrap_or_default()
     }
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self

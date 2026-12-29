@@ -193,7 +193,7 @@ mod tests {
         }
         let mut c = Catalog::open(&d.path().join("l.db")).unwrap();
         let go = AtomicBool::new(false);
-        let mut add = |c: &mut Catalog, i: usize, t: &str| {
+        let add = |c: &mut Catalog, i: usize, t: &str| {
             let to = Placement::CopyTo(root.clone());
             let r = c.import(&files[i..=i], t, &to, &go, |_, _| {}).unwrap();
             assert_eq!(r.added.len(), 1);

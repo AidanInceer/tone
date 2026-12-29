@@ -779,6 +779,38 @@ fn flow() -> Vec<Do> {
         Key(egui::Key::R, cmd | Modifiers::SHIFT),
         Settle,
         Call("reset", |a| note(a, "after reset")),
+        // The village: a photo with clear lines, turned by hand first.
+        Call("village", |a| {
+            a.advance = false;
+            let id = a.list()[3];
+            a.open(id);
+        }),
+        Settle,
+        Call("lean", |a| {
+            let e = a.edit().with(Param::Angle, 6.0);
+            a.set(e, "Angle 6");
+            a.auto_straight(false);
+            let v = a.edit().get(Param::Angle);
+            a.shots.log.push(format!("angle after straighten: {v}"));
+            a.tool(Tool::Crop);
+        }),
+        Settle,
+        Wait(150),
+        Shot("g-straight"),
+        Wait(200),
+        Settle,
+        Call("files", |a| {
+            let d = a.work.edits.lock().unwrap().clone();
+            let n = |p: &std::path::Path| std::fs::read_dir(p).map_or(0, |d| d.count());
+            let all = std::fs::read_dir(&d).into_iter().flatten().flatten();
+            let t: Vec<_> = all.map(|p| (p.file_name(), n(&p.path()))).collect();
+            a.shots
+                .log
+                .push(format!("edit files after 2 seconds: {t:?}"));
+            a.dialog = Some(Dialog::Settings);
+        }),
+        Wait(60),
+        Shot("h-settings"),
         Quit,
     ]
 }

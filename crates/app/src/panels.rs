@@ -430,7 +430,8 @@ impl App {
                     b.on_disabled_hover_text(tip).hint(tip);
                 }
             });
-            let s = s.hint(&c.label);
+            let when = c.at.map(|t| format!("\n{}", self.cat.local_time(t)));
+            let s = s.hint(format!("{}{}", c.label, when.unwrap_or_default()));
             let _ = s;
             let mut right = q.right() - 6.0;
             // The latest step of a version carries its name.
@@ -1332,6 +1333,7 @@ impl App {
             .and_then(|c| self.photo(c))
             .map_or(1.5, |p| p.aspect());
         let mut done: Option<String> = None;
+        let mut straight = None;
         ui.horizontal(|ui| {
             let w = (ui.available_width() - 8.0) / 2.0;
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -1394,6 +1396,23 @@ impl App {
             if act != Act::None {
                 e.set(Param::Angle, v);
                 a.apply(act, e.clone(), format!("Angle {}", Param::Angle.format(v)));
+            }
+            let auto = [
+                (
+                    Icon::Straight,
+                    "Straighten",
+                    false,
+                    "Finds the horizon and other level lines",
+                ),
+                (
+                    Icon::City,
+                    "Upright",
+                    false,
+                    "Also corrects buildings that lean back",
+                ),
+            ];
+            if let Some(i) = button_grid(ui, 2, &auto) {
+                straight = Some(i == 1);
             }
             let on = a.ui.pick == Some(Pick::Level);
             if button_grid(
@@ -1496,6 +1515,9 @@ impl App {
         });
         if let Some(l) = done {
             self.set(e, l);
+        }
+        if let Some(upright) = straight {
+            self.auto_straight(upright);
         }
     }
     fn mask_panel(&mut self, ui: &mut Ui) {

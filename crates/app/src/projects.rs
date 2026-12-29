@@ -194,6 +194,7 @@ impl App {
             };
         }
         self.save_projects();
+        self.edits_due = true;
         match &mut self.source {
             Source::Project(t) | Source::Day(t, _) if t == old => *t = name,
             _ => {}

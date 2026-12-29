@@ -1256,6 +1256,52 @@ impl App {
         }
         (t.round(), i.round())
     }
+    /// Levels the photo by its straight lines. With `upright`, it also corrects falling lines.
+    pub fn auto_straight(&mut self, upright: bool) {
+        let Some(img) = self.cur.and_then(|c| self.best(c)) else {
+            return;
+        };
+        let mut e = self.edit();
+        // The photo as it is, with its lens correction, but without turns by hand.
+        let mut plain = e.geometry_only();
+        for q in [
+            Param::Angle,
+            Param::Rotate,
+            Param::Vertical,
+            Param::Horizontal,
+            Param::Aspect,
+        ] {
+            plain.set(q, q.spec().default);
+        }
+        plain.crop = Area::FULL;
+        let size = self.r.output_size(&img, &plain, true, Some(1100));
+        let view = View {
+            uncropped: true,
+            ..Default::default()
+        };
+        let Ok(b) = self.r.render_to_bytes(&img, &plain, &view, size, false) else {
+            return;
+        };
+        let found = photo_lens::straighten(&b, size.0 as usize, size.1 as usize, upright);
+        let Some(s) = found else {
+            return self.say("No clear straight lines in this photo. Use \"Draw a level line\".");
+        };
+        e.set(Param::Angle, s.angle);
+        e.set(Param::Rotate, 0.0);
+        if upright {
+            e.set(Param::Vertical, s.vertical);
+            e.fill_frame |= s.vertical != 0.0;
+        }
+        let name = if upright {
+            "Auto upright"
+        } else {
+            "Auto straighten"
+        };
+        if e == self.edit() {
+            return self.say("This photo is already straight");
+        }
+        self.set(e, format!("{name} {:+.1}°", s.angle));
+    }
     pub fn auto_white(&mut self) {
         let Some(img) = self.cur.and_then(|c| self.best(c)) else {
             return;

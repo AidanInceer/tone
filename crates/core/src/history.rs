@@ -15,6 +15,13 @@ pub struct Commit {
     /// The child that redo goes to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<u32>,
+    /// When it was made, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+}
+fn now() -> Option<u64> {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    t.ok().map(|t| t.as_secs())
 }
 /// A named line of edits, as a branch in git. It points to its latest step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -87,6 +94,7 @@ impl Default for History {
                 name: None,
                 batch: None,
                 next: None,
+                at: None,
             }],
             head: 0,
             versions: vec![Version {
@@ -133,6 +141,7 @@ impl History {
             name: None,
             batch,
             next: None,
+            at: now(),
         });
         self.commits[self.head as usize].next = Some(id);
         let old = self.versions[self.version].tip != self.head;
@@ -180,7 +189,7 @@ impl History {
             return true;
         }
         let c = &mut self.commits[h as usize];
-        (c.edit, c.label) = (edit, label.into());
+        (c.edit, c.label, c.at) = (edit, label.into(), now());
         self.picked = false;
         true
     }

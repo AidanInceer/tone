@@ -1,7 +1,9 @@
 //! Lens profiles from the Lensfun project, and a way to measure colour fringes in a photo.
 //! Lensfun code: LGPL-3.0. Lensfun lens data: CC BY-SA 3.0, by the Lensfun contributors.
 mod fringe;
+mod level;
 pub use fringe::measure;
+pub use level::{Straight, straighten};
 
 use lensfun::{Camera, Database, Lens, Modifier};
 use photo_core::lens::LensFit;

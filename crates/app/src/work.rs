@@ -72,12 +72,15 @@ pub enum Msg {
         done: usize,
         total: usize,
     },
-    Imported(Result<ImportReport>),
+    /// The report, and how many photos got their earlier edits back.
+    Imported(Result<(ImportReport, usize)>),
     FollowProgress {
         trip: String,
         done: usize,
         total: usize,
     },
+    /// Edit files could not be written.
+    EditFiles(String),
     /// The result for each linked folder.
     Followed(Vec<(String, Result<SyncReport>)>),
     Exported {
@@ -135,12 +138,16 @@ pub struct Workers {
     db: PathBuf,
     pub stop: Arc<AtomicBool>,
     pub stop_follow: Arc<AtomicBool>,
+    /// Folder of the edit files. The user can change it.
+    pub edits: Arc<Mutex<PathBuf>>,
+    /// True while edit files are being written.
+    writing: Arc<AtomicBool>,
     pub long_job: Option<(&'static str, usize, usize)>,
 }
 pub const THUMB: u32 = 400;
 
 impl Workers {
-    pub fn new(ctx: Context, r: Arc<Renderer>, db: PathBuf) -> Self {
+    pub fn new(ctx: Context, r: Arc<Renderer>, db: PathBuf, edits: PathBuf) -> Self {
         let (tx, rx) = channel();
         let queue = Arc::new((Mutex::new(Vec::<Job>::new()), Condvar::new()));
         for n in 0..4 {
@@ -239,6 +246,8 @@ impl Workers {
             db,
             stop: Default::default(),
             stop_follow: Default::default(),
+            edits: Arc::new(Mutex::new(edits)),
+            writing: Default::default(),
             long_job: None,
         }
     }
@@ -289,6 +298,7 @@ impl Workers {
             self.db.clone(),
             self.stop.clone(),
         );
+        let edits = self.edits.clone();
         thread::spawn(move || {
             let mut all = ImportReport::default();
             let mut before = 0;
@@ -304,10 +314,28 @@ impl Workers {
                     all.duplicates += r.duplicates;
                     all.failed.extend(r.failed);
                 }
-                Ok(all)
+                let folder = edits.lock().unwrap().clone();
+                let back = c.restore_edits(&folder, &all.added)?.len();
+                Ok((all, back))
             });
             let _ = tx.send(Msg::Imported(r));
             ctx.request_repaint();
+        });
+    }
+    /// Writes the edit files of photos that changed, in the background.
+    pub fn write_edits(&self) {
+        if self.writing.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let (tx, ctx, db) = (self.tx.clone(), self.ctx.clone(), self.db.clone());
+        let (folder, writing) = (self.edits.lock().unwrap().clone(), self.writing.clone());
+        thread::spawn(move || {
+            let r = Catalog::open(&db).and_then(|mut c| c.write_edit_files(&folder));
+            writing.store(false, Ordering::Relaxed);
+            if let Err(e) = r {
+                let _ = tx.send(Msg::EditFiles(format!("{e:#}")));
+                ctx.request_repaint();
+            }
         });
     }
     /// Checks linked folders in the background.
@@ -319,6 +347,7 @@ impl Workers {
             self.db.clone(),
             self.stop_follow.clone(),
         );
+        let edits = self.edits.clone();
         thread::spawn(move || {
             let mut all = vec![];
             for l in links {
@@ -326,11 +355,14 @@ impl Workers {
                     break;
                 }
                 let r = Catalog::open(&db).and_then(|mut c| {
-                    c.sync(&l, &stop, |done, total| {
+                    let r = c.sync(&l, &stop, |done, total| {
                         let trip = l.trip.clone();
                         let _ = tx.send(Msg::FollowProgress { trip, done, total });
                         ctx.request_repaint();
-                    })
+                    })?;
+                    let folder = edits.lock().unwrap().clone();
+                    c.restore_edits(&folder, &r.added)?;
+                    Ok(r)
                 });
                 all.push((l.trip, r));
             }

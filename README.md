@@ -12,6 +12,12 @@ Start `Tone.exe`. The library is one file: `%LOCALAPPDATA%\PhotoEditor\library.d
 
 "Add photos" copies files to `%USERPROFILE%\Tone\<project name>`. The user can choose another folder. A project keeps its folder when its name changes. Removing a project never deletes photo files.
 
+## Edit files
+
+Tone writes one small JSON file for each photo with edits, stars, flags or labels: `%USERPROFILE%\Tone\_Edits\<project>\<photo>.<size>.json`. It holds all steps and versions, with the time of each step. Settings can change the folder. Tone never writes next to the photos.
+
+The library is still the main store. The files are a second copy: when a photo is added or linked again, also in a new library, its edits come back. Database triggers keep a list of files that are out of date, so no change is missed after a crash (`catalog/src/sidecar.rs`).
+
 ## Linked folders
 
 A linked folder shows up as a project. Tone only reads it: the files stay where they are. It checks for changes at the start, when the window gets the focus, and once a minute. OneDrive files that are online-only show the picture that OneDrive supplies, and download only when you open or export them.
@@ -52,6 +58,7 @@ To add an adjustment: add one line to the table in `core/src/params.rs`, use `P_
 - Feature `shots` drives the app with a script and saves screenshots (`app/src/shots.rs`).
 - `cargo run --release -p photo-catalog --example link -- <folder>` links a folder in a temporary library and checks that nothing downloads.
 - `cargo run --release -p photo-lens --example check -- <raw files>` compares colour fringes in photos with the lens profiles.
+- `cargo run --release -p photo-lens --example straight -- <out.png> <raw files>` shows what Straighten and Upright do.
 
 ## Lens data
 

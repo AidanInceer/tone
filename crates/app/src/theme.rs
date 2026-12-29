@@ -182,6 +182,7 @@ pub enum Icon {
     Side,
     Swap,
     Close,
+    Straight,
     ChevronLeft,
     ChevronRight,
     Minimise,
@@ -247,6 +248,9 @@ impl Icon {
                 "M2.5 5L8.6 5M12.4 5L13.5 5O10.5 5 1.9M2.5 11L3.600 11M7.400 11L13.500 11O5.500 11 1.900"
             }
             Self::Flag => "M4 13.500L4 3L12 3L10.200 5.800L12 8.600L4 8.600",
+            Self::Straight => {
+                "M1.800 8L14.200 8M4 11.500L4 12.500M8 10.500L8 13M12 11.500L12 12.500M5 5.500Q8 2.500 11 5.500"
+            }
             Self::ChevronLeft => "M9.500 4L5.500 8L9.500 12",
             Self::ChevronRight => "M6.500 4L10.500 8L6.500 12",
             Self::Undo => {
