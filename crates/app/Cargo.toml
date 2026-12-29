@@ -1,0 +1,27 @@
+[package]
+name = "photo-app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts"] }
+egui-wgpu = { version = "0.38", default-features = false }
+half = "2.7.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
+photo-catalog = { version = "0.1.0", path = "../catalog" }
+photo-core = { version = "0.1.0", path = "../core" }
+photo-decode = { version = "0.1.0", path = "../decode" }
+photo-export = { version = "0.1.0", path = "../export" }
+photo-ai = { version = "0.1.0", path = "../ai" }
+photo-fill = { version = "0.1.0", path = "../fill" }
+photo-lens = { version = "0.1.0", path = "../lens" }
+photo-render = { version = "0.1.0", path = "../render" }
+rfd = "0.18.0"
+
+[features]
+# Screenshots of the running app, for checks during development.
+shots = []
+
+[build-dependencies]
+winresource = "0.1.34"

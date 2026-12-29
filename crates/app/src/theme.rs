@@ -1,0 +1,456 @@
+//! Colours, fonts and icons. Greys are pure neutral, so they do not shift how photo colour looks.
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2,
+    Rect, Stroke, Theme, Ui, vec2,
+};
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    pub base: Color32,
+    pub panel: Color32,
+    pub head: Color32,
+    pub stage: Color32,
+    pub raise: Color32,
+    pub line: Color32,
+    pub track: Color32,
+    pub ink: Color32,
+    pub dim: Color32,
+    pub accent: Color32,
+}
+const fn g(v: u8) -> Color32 {
+    Color32::from_rgb(v, v, v)
+}
+const DARK: Palette = Palette {
+    base: g(0x18),
+    panel: g(0x1a),
+    head: g(0x1f),
+    stage: g(0x11),
+    raise: g(0x2a),
+    line: g(0x2e),
+    track: g(0x45),
+    ink: g(0xe9),
+    dim: g(0x9e),
+    accent: Color32::from_rgb(0xff, 0x6d, 0x33),
+};
+const LIGHT: Palette = Palette {
+    base: g(0xf5),
+    panel: g(0xf9),
+    head: g(0xff),
+    stage: g(0xe4),
+    raise: g(0xff),
+    line: g(0xe2),
+    track: g(0xcc),
+    ink: g(0x20),
+    dim: g(0x6b),
+    accent: Color32::from_rgb(0xec, 0x55, 0x1a),
+};
+/// Every line in the app has this width.
+pub const LINE: f32 = 1.0;
+/// Corner sizes: controls, and the trays that hold them.
+pub const ROUND: u8 = 7;
+pub const TRAY: u8 = 11;
+/// Controls that cannot be used now: quiet, but still easy to recognise.
+pub fn faint(ui: &Ui) -> Color32 {
+    pal(ui).dim.gamma_multiply(0.5)
+}
+pub fn pal(ui: &Ui) -> Palette {
+    if ui.visuals().dark_mode { DARK } else { LIGHT }
+}
+
+pub fn install(ctx: &egui::Context) {
+    // Segoe UI Variable ships with Windows 11. The built-in font is the fallback.
+    let mut f = FontDefinitions::default();
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()),
+    )
+    .join("Fonts");
+    let mut add = |name: &str, files: &[&str], fam: FontFamily| {
+        if let Some(b) = files.iter().find_map(|n| std::fs::read(dir.join(n)).ok()) {
+            f.font_data
+                .insert(name.into(), FontData::from_owned(b).into());
+            let rest = f
+                .families
+                .get(&FontFamily::Proportional)
+                .cloned()
+                .unwrap_or_default();
+            let v = f.families.entry(fam.clone()).or_default();
+            if v.is_empty() {
+                *v = rest;
+            }
+            v.insert(0, name.into());
+        }
+    };
+    add("ui", &["segoeui.ttf"], FontFamily::Proportional);
+    add(
+        "bold",
+        &["seguisb.ttf", "segoeuib.ttf"],
+        FontFamily::Name("bold".into()),
+    );
+    f.families
+        .entry(FontFamily::Name("bold".into()))
+        .or_insert_with(|| vec!["Ubuntu-Light".into()]);
+    ctx.set_fonts(f);
+    for (t, p) in [(Theme::Dark, DARK), (Theme::Light, LIGHT)] {
+        ctx.style_mut_of(t, |s| {
+            for (k, z) in [
+                (egui::TextStyle::Body, 12.5),
+                (egui::TextStyle::Button, 12.5),
+                (egui::TextStyle::Small, 11.0),
+                (egui::TextStyle::Heading, 24.0),
+            ] {
+                s.text_styles.insert(k, FontId::proportional(z));
+            }
+            s.spacing.item_spacing = vec2(4.0, 4.0);
+            s.spacing.button_padding = vec2(9.0, 4.0);
+            s.spacing.menu_margin = egui::Margin::same(6);
+            s.spacing.interact_size.y = 26.0;
+            s.spacing.scroll = egui::style::ScrollStyle {
+                bar_width: 6.0,
+                ..egui::style::ScrollStyle::floating()
+            };
+            // Fields to type in need an edge, also on a white dialog.
+            s.visuals.text_edit_bg_color = Some(if t == Theme::Dark { g(0x26) } else { g(0xf0) });
+            s.interaction.selectable_labels = false;
+            // Hints come quickly, also while the mouse still moves.
+            s.interaction.tooltip_delay = 0.12;
+            s.interaction.tooltip_grace_time = 0.4;
+            s.interaction.show_tooltips_only_when_still = false;
+            let v = &mut s.visuals;
+            v.panel_fill = p.panel;
+            v.window_fill = p.panel;
+            v.extreme_bg_color = p.raise;
+            v.faint_bg_color = p.head;
+            v.override_text_color = Some(p.ink);
+            v.weak_text_color = Some(p.dim);
+            v.window_stroke = Stroke::new(LINE, p.line);
+            v.window_corner_radius = CornerRadius::same(14);
+            v.menu_corner_radius = CornerRadius::same(10);
+            v.selection.bg_fill = if t == Theme::Dark { g(0x3c) } else { g(0xd4) };
+            v.selection.stroke = Stroke::new(1.0, p.ink);
+            let on = |a| {
+                if t == Theme::Dark {
+                    Color32::from_white_alpha(a)
+                } else {
+                    Color32::from_black_alpha(a)
+                }
+            };
+            let r = CornerRadius::same(ROUND);
+            for (w, fill, weak, line) in [
+                (&mut v.widgets.noninteractive, p.panel, p.panel, p.line),
+                (
+                    &mut v.widgets.inactive,
+                    p.track,
+                    Color32::TRANSPARENT,
+                    p.track,
+                ),
+                (&mut v.widgets.hovered, p.track, on(14), p.track),
+                (&mut v.widgets.active, p.track, on(26), p.track),
+                (&mut v.widgets.open, p.raise, on(20), p.track),
+            ] {
+                w.bg_fill = fill;
+                w.weak_bg_fill = weak;
+                w.bg_stroke = Stroke::new(1.0, line);
+                w.fg_stroke = Stroke::new(1.0, p.ink);
+                w.corner_radius = r;
+                w.expansion = 0.0;
+            }
+            v.widgets.inactive.bg_stroke = Stroke::NONE;
+            v.widgets.hovered.bg_stroke = Stroke::NONE;
+            v.widgets.active.bg_stroke = Stroke::NONE;
+        });
+    }
+}
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+/// Icons on a 16 x 16 grid. M and L take absolute points, O takes centre and radius.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Icon {
+    Import,
+    Grid,
+    Sliders,
+    Flag,
+    Undo,
+    Redo,
+    Copy,
+    Paste,
+    Crop,
+    Heal,
+    Mask,
+    One,
+    Side,
+    Swap,
+    Close,
+    ChevronLeft,
+    ChevronRight,
+    Minimise,
+    Maximise,
+    Restore,
+    Brush,
+    Linear,
+    Mirrored,
+    Radial,
+    Square,
+    Luminance,
+    Drop,
+    Saturation,
+    Detail,
+    Eye,
+    Full,
+    Pick,
+    TurnLeft,
+    TurnRight,
+    FlipH,
+    FlipV,
+    Clip,
+    Plus,
+    PanelLeft,
+    PanelRight,
+    Mosaic,
+    Folder,
+    Stack,
+    Split,
+    Sort,
+    ChevronDown,
+    None,
+    PickFlag,
+    RejectFlag,
+    Gear,
+    More,
+    Film,
+    Before,
+    Link,
+    Cloud,
+    Camera,
+    Heart,
+    Star,
+    Home,
+    Mountain,
+    Wave,
+    Tree,
+    Plane,
+    Car,
+    City,
+    Person,
+    Bird,
+    Cup,
+}
+impl Icon {
+    fn path(self) -> &'static str {
+        match self {
+            Self::Import => "M8 2.5L8 10M5 7L8 10L11 7M3 13L13 13",
+            Self::Grid => {
+                "R2.5 2.5 4.5 4.5 1.3R9 2.5 4.5 4.5 1.3R2.5 9 4.5 4.5 1.3R9 9 4.5 4.5 1.3"
+            }
+            Self::Sliders => {
+                "M2.5 5L8.6 5M12.4 5L13.5 5O10.5 5 1.9M2.5 11L3.600 11M7.400 11L13.500 11O5.500 11 1.900"
+            }
+            Self::Flag => "M4 13.500L4 3L12 3L10.200 5.800L12 8.600L4 8.600",
+            Self::ChevronLeft => "M9.500 4L5.500 8L9.500 12",
+            Self::ChevronRight => "M6.500 4L10.500 8L6.500 12",
+            Self::Undo => {
+                "M5.500 3L2.700 5.800L5.500 8.600M2.700 5.800L9.300 5.800Q13.300 5.800 13.300 9.500Q13.300 13 9.300 13L6.500 13"
+            }
+            Self::Redo => {
+                "M10.500 3L13.300 5.800L10.500 8.600M13.300 5.800L6.700 5.800Q2.700 5.800 2.700 9.500Q2.700 13 6.700 13L9.500 13"
+            }
+            Self::Copy => {
+                "R5.700 5.700 7.800 7.800 1.800M3.400 10.300Q2.500 10.300 2.500 9.300L2.500 4.200Q2.500 2.500 4.200 2.500L9.300 2.500Q10.300 2.500 10.300 3.400"
+            }
+            Self::Paste => "R3 3.500 10 10 1.800R5.700 2.200 4.600 2.800 1",
+            Self::Crop => "M4.500 2L4.500 11.500L14 11.500M2 4.500L11.500 4.500L11.500 14",
+            Self::Heal => "O8 8 5.500M5.700 8L10.300 8M8 5.700L8 10.300",
+            Self::Mask => {
+                "O8 8 5.700M8 2.300L8 13.700M8 5.200L12.900 5.200M8 8L13.700 8M8 10.800L12.900 10.800"
+            }
+            Self::One => "R2.500 3.500 11 9 2",
+            Self::Side => "R1.800 3 5.500 10 1R8.700 3 5.500 10 1",
+            Self::Maximise => "R4 4 8 8 1.500",
+            Self::Restore => {
+                "R3.500 5.500 7 7 1.500M6 3.500L11 3.500Q12.500 3.500 12.500 5L12.500 10"
+            }
+            Self::Minimise => "M4 8L12 8",
+            Self::Swap => "M3 6L13 6L10.500 3.500M13 10L3 10L5.500 12.500",
+            Self::Close => "M4.200 4.200L11.800 11.800M11.800 4.200L4.200 11.800",
+            Self::Eye => "M1.800 8Q8 0.800 14.200 8Q8 15.200 1.800 8O8 8 1.900",
+            Self::Full => {
+                "M2.800 6L2.800 4.300Q2.800 2.800 4.300 2.800L6 2.800M10 2.800L11.700 2.800Q13.200 2.800 13.200 4.300L13.200 6M13.200 10L13.200 11.700Q13.200 13.200 11.700 13.200L10 13.200M6 13.200L4.300 13.200Q2.800 13.200 2.800 11.700L2.800 10"
+            }
+            Self::Pick => {
+                "M10.800 2.700L13.300 5.200L11 7.500L8.500 5L10.800 2.700M9.200 6.800L4.200 11.800L2.900 13.100L4.200 11.800L3.700 11.300L8.900 6.100"
+            }
+            Self::TurnLeft => {
+                "M5.500 3.200L3 5.700L5.500 8.200M3 5.700L9 5.700Q13 5.700 13 9.200Q13 12.700 9 12.700L7 12.700"
+            }
+            Self::TurnRight => {
+                "M10.500 3.200L13 5.700L10.500 8.200M13 5.700L7 5.700Q3 5.700 3 9.200Q3 12.700 7 12.700L9 12.700"
+            }
+            Self::FlipH => {
+                "M8 2.500L8 13.500M5.800 5L2.500 11.500L5.800 11.500L5.800 5M10.200 5L13.500 11.500L10.200 11.500L10.200 5"
+            }
+            Self::FlipV => {
+                "M2.500 8L13.500 8M5 5.800L11.500 2.500L11.500 5.800L5 5.800M5 10.200L11.500 13.500L11.500 10.200L5 10.200"
+            }
+            Self::Mosaic => {
+                "R2.500 2.500 4.500 6.500 1.300R9 2.500 4.500 3.500 1.300R2.500 11 4.500 2.500 1.100R9 8 4.500 5.500 1.300"
+            }
+            Self::Folder => {
+                "M2.300 5.800L2.300 11.500Q2.300 13 3.800 13L12.200 13Q13.700 13 13.700 11.500L13.700 6.500Q13.700 5 12.200 5L8 5L6.500 3.200L3.600 3.200Q2.300 3.200 2.300 4.600L2.300 5.800"
+            }
+            Self::Stack => "R3 1.800 10 5.500 1R3 8.700 10 5.500 1",
+            Self::Split => "R2.500 3.500 11 9 2M8 2L8 14",
+            Self::Sort => "M2.500 4.500L13.500 4.500M2.500 8L10.500 8M2.500 11.500L7 11.500",
+            Self::ChevronDown => "M4 6.300L8 10.300L12 6.300",
+            Self::None => "",
+            Self::PickFlag => {
+                "M3.500 13.700L3.500 3L13 3L13 9.500L3.500 9.500M6.200 6.200L7.800 7.700L10.500 4.900"
+            }
+            Self::RejectFlag => {
+                "M3.500 13.700L3.500 3L13 3L13 9.500L3.500 9.500M6.900 4.900L9.700 7.600M9.700 4.900L6.900 7.600"
+            }
+            Self::Gear => {
+                "O8 8 4.600O8 8 1.700M13.00 8.00L14.40 8.00M11.54 11.54L12.53 12.53M8.00 13.00L8.00 14.40M4.46 11.54L3.47 12.53M3.00 8.00L1.60 8.00M4.46 4.46L3.47 3.47M8.00 3.00L8.00 1.60M11.54 4.46L12.53 3.47"
+            }
+            Self::More => "O3.600 8 0.500O8 8 0.500O12.400 8 0.500",
+            Self::Film => "R2 3 12 10 2M2 9.500L14 9.500M6 9.500L6 13M10 9.500L10 13",
+            Self::Before => {
+                "M6.500 3.500L4 3.500Q2.500 3.500 2.500 5L2.500 11Q2.500 12.500 4 12.500L6.500 12.500M8 2L8 14M9.500 3.500L12 3.500Q13.500 3.500 13.500 5L13.500 11Q13.500 12.500 12 12.500L9.500 12.500M10.700 6L10.700 10"
+            }
+            Self::Link => {
+                "M6.700 9.300L9.300 6.700M7.300 4.900L8.700 3.500Q10.600 1.900 12.400 3.600Q14.100 5.400 12.500 7.300L11.100 8.700M8.700 11.100L7.300 12.500Q5.400 14.100 3.600 12.400Q1.900 10.600 3.500 8.700L4.900 7.300"
+            }
+            Self::Cloud => {
+                "M4.700 12.300Q2 12.300 2 9.900Q2 7.700 4.300 7.500Q4.800 4 8.100 4Q11.200 4 11.700 7.300Q14 7.500 14 9.800Q14 12.300 11.400 12.300L4.700 12.300"
+            }
+            Self::Camera => {
+                "R2 4.500 12 8.500 1.800O8 8.700 2.500M5.700 4.500L6.700 2.800L9.300 2.800L10.300 4.500"
+            }
+            Self::Heart => {
+                "M8 13L3 8.200Q1.300 6 3 4.200Q5.300 2.400 8 5.200Q10.700 2.400 13 4.200Q14.700 6 13 8.200L8 13"
+            }
+            Self::Star => {
+                "M8 2L9.800 5.900L14 6.400L10.900 9.300L11.700 13.500L8 11.400L4.300 13.500L5.100 9.300L2 6.400L6.200 5.900L8 2"
+            }
+            Self::Home => {
+                "M2.300 7.700L8 2.700L13.700 7.700M4 6.500L4 13L12 13L12 6.500M6.700 13L6.700 9.300L9.300 9.300L9.300 13"
+            }
+            Self::Mountain => {
+                "M1.800 12.800L6.300 4.500L9 9.300L10.500 7L14.200 12.800L1.800 12.800"
+            }
+            Self::Wave => {
+                "M1.800 6.500Q4 3.800 6 6.300Q8 8.800 10 6.300Q12 3.800 14.200 6.500M1.800 11Q4 8.300 6 10.800Q8 13.300 10 10.800Q12 8.300 14.200 11"
+            }
+            Self::Tree => {
+                "M8 14L8 11M8 1.800L4.700 6.300L6.200 6.300L3.300 11L12.700 11L9.800 6.300L11.300 6.300L8 1.800"
+            }
+            Self::Plane => {
+                "M8 1.800Q9 2.300 9 4L9 6.300L14 9.300L14 10.700L9 9.300L9 12L10.700 13.300L10.700 14.200L8 13.500L5.300 14.200L5.300 13.300L7 12L7 9.300L2 10.700L2 9.300L7 6.300L7 4Q7 2.300 8 1.800"
+            }
+            Self::Car => {
+                "M2 11.500L2 8.500L3.500 7.800L5 4.500L11 4.500L12.500 7.800L14 8.500L14 11.500L2 11.500M3.500 7.800L12.500 7.800O4.800 11.700 1.200O11.200 11.700 1.200"
+            }
+            Self::City => {
+                "M2.500 13.500L2.500 6.500L7 6.500L7 13.500M7 13.500L7 2.500L13 2.500L13 13.500M1.800 13.500L14.200 13.500M9.300 5.300L10.700 5.300M9.300 8L10.700 8M9.300 10.700L10.700 10.700"
+            }
+            Self::Person => {
+                "O8 5 2.500M3.200 13.500Q3.200 9.300 8 9.300Q12.800 9.300 12.800 13.500"
+            }
+            Self::Bird => "M1.800 6.500Q5 4 8 8Q11 4 14.200 6.500M8 8L8 9.500",
+            Self::Cup => {
+                "M3 5L11 5L11 9.500Q11 12.500 8 12.500L6 12.500Q3 12.500 3 9.500L3 5M11 6.300Q13.700 6 13.700 7.900Q13.700 9.900 11 9.600"
+            }
+            Self::Plus => "M8 3L8 13M3 8L13 8",
+            Self::PanelLeft => "R2 3 12 10 2M6.200 3L6.200 13",
+            Self::PanelRight => "R2 3 12 10 2M9.800 3L9.800 13",
+            Self::Clip => "M8 3.500L13.300 12.500L2.700 12.500L8 3.500",
+            Self::Brush => {
+                "M13 3L7.300 8.700M6 8.500Q8 8.500 7.700 10.300Q7.200 13 3 13Q4.300 12 4.200 10.500Q4.200 8.700 6 8.500"
+            }
+            Self::Linear => "R2.500 2.500 11 11 2M2.500 6L13.500 6M5 9L11 9M7 11.300L9 11.300",
+            Self::Mirrored => {
+                "R2.500 2.500 11 11 2M4.500 8L11.500 8M6 5.300L10 5.300M6 10.700L10 10.700"
+            }
+            Self::Radial => "O8 8 5.700O8 8 2.500",
+            Self::Square => "R2.500 4 11 8 2R5.500 6.500 5 3 1",
+            Self::Luminance => {
+                "O8 8 2.700M8 1.800L8 2.900M8 13.100L8 14.200M1.800 8L2.900 8M13.100 8L14.200 8M3.600 3.600L4.400 4.400M11.600 11.600L12.400 12.400M3.600 12.400L4.400 11.600M11.600 4.400L12.400 3.600"
+            }
+            Self::Drop => {
+                "M8 2.300Q12.300 7 12.300 9.500Q12.300 13.600 8 13.600Q3.700 13.600 3.700 9.500Q3.700 7 8 2.300"
+            }
+            Self::Saturation => "O6 6.500 3.500O10 6.500 3.500O8 10 3.500",
+            Self::Detail => "M2.500 10L5 5L7 11L9 4L11 10L13.500 6.500",
+        }
+    }
+}
+/// Draws an icon with even, round-ended lines.
+pub fn icon(p: &Painter, r: Rect, i: Icon, colour: Color32) {
+    let k = r.width() / 16.0;
+    let s = Stroke::new(1.35 * k.max(0.85), colour);
+    let mut line: Vec<Pos2> = vec![];
+    let path = i.path();
+    let cut = |v: &mut Vec<Pos2>| {
+        if v.len() > 1 {
+            for q in v.iter() {
+                p.circle_filled(*q, s.width / 2.0, colour);
+            }
+            p.line(std::mem::take(v), s);
+        }
+        v.clear();
+    };
+    let mut at = 0;
+    while at < path.len() {
+        let c = path.as_bytes()[at];
+        let end = path[at + 1..]
+            .find(|c: char| c.is_ascii_uppercase())
+            .map_or(path.len(), |n| at + 1 + n);
+        let v: Vec<f32> = path[at + 1..end]
+            .split(' ')
+            .filter_map(|x| x.parse().ok())
+            .collect();
+        let to = |x: f32, y: f32| r.min + vec2(x, y) * k;
+        match c {
+            b'O' => {
+                cut(&mut line);
+                p.circle_stroke(to(v[0], v[1]), v[2] * k, s);
+            }
+            b'R' => {
+                cut(&mut line);
+                p.rect_stroke(
+                    Rect::from_min_size(to(v[0], v[1]), vec2(v[2], v[3]) * k),
+                    v[4] * k,
+                    s,
+                    egui::StrokeKind::Middle,
+                );
+            }
+            b'M' => {
+                cut(&mut line);
+                line.push(to(v[0], v[1]));
+            }
+            b'Q' => {
+                let (a, b, c) = (*line.last().unwrap(), to(v[0], v[1]), to(v[2], v[3]));
+                line.extend((1..=8).map(|i| {
+                    let t = i as f32 / 8.0;
+                    a.lerp(b, t).lerp(b.lerp(c, t), t)
+                }));
+            }
+            _ => line.push(to(v[0], v[1])),
+        }
+        at = end;
+    }
+    cut(&mut line);
+}
+
+/// The logo without its square: a circle, half light and half dark. The shape matches icon.py.
+pub fn logo(p: &Painter, r: Rect, ink: Color32) {
+    let (c, rad) = (r.center(), r.width() * 0.4);
+    let w = (r.width() * 0.08).max(1.6);
+    p.circle_stroke(c, rad, Stroke::new(w, ink));
+    // The half goes on top and reaches into the ring, so that no seam shows.
+    let half = (0..=48).map(|i| (i as f32 / 48.0 * 180.0 - 90.0).to_radians());
+    let half = half
+        .map(|a| c + vec2(a.cos(), a.sin()) * (rad + w / 2.0))
+        .collect();
+    p.add(egui::Shape::convex_polygon(half, ink, Stroke::NONE));
+}

@@ -1,0 +1,17 @@
+[package]
+name = "photo-export"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+half = "2.7.1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tiff", "webp"] }
+kamadak-exif = "0.6.2"
+photo-core = { version = "0.1.0", path = "../core" }
+photo-decode = { version = "0.1.0", path = "../decode" }
+photo-fill = { version = "0.1.0", path = "../fill" }
+photo-render = { version = "0.1.0", path = "../render" }
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,0 +1,10 @@
+target/
+samples/
+*.local.js
+Tone.exe
+Tone.old-*.exe
+Tone.exe.new
+Tone.check.exe
+/models/
+docs/screens/
+docs/object-removal-comparison.png

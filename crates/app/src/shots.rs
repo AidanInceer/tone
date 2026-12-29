@@ -1,0 +1,1287 @@
+//! Development only: drives the real app with input events and saves screenshots.
+//! PHOTO_SHOTS = output folder, PHOTO_SAMPLES = folder with photos to import.
+use crate::work::Level;
+use crate::{app::*, dialogs::Dialog};
+use eframe::egui::{self, *};
+use photo_core::{EditState, Param, Section};
+use std::{path::PathBuf, time::Instant};
+
+enum Do {
+    Call(&'static str, fn(&mut App)),
+    /** Drag from one point to another. */
+    Drag(Pos2, Pos2),
+    Click(Pos2),
+    /// Turns the mouse wheel towards the user.
+    Wheel(Pos2),
+    /// Drags the slider with this label to a place from 0 to 1.
+    Slide(&'static str, f32),
+    /// Drags on the tone curve, in curve units, from one place to another.
+    Curve(f32, f32, f32, f32),
+    Hover(Pos2),
+    /// Scrolls to the end of the library in this many frames.
+    Scroll(usize),
+    /// Waits until the open photo is sharp and on screen.
+    Sharp,
+    /// Lets this many frames pass.
+    Wait(usize),
+    /// Double-clicks the slider with this label, away from its knob.
+    Twice(&'static str),
+    Key(Key, Modifiers),
+    Shot(&'static str),
+    Settle,
+    /// Changes a slider on each frame for 200 frames.
+    Frames,
+    Quit,
+}
+#[derive(Default)]
+pub struct Shots {
+    steps: Option<Vec<Do>>,
+    at: usize,
+    sub: usize,
+    quiet: usize,
+    started: Option<Instant>,
+    log: Vec<String>,
+    mark: Option<Instant>,
+    frames: Option<(u64, Instant)>,
+    /** Time that each frame took. */
+    pub times: Vec<f32>,
+    /** Place in the list, from 0 to 1, while the script scrolls. */
+    pub scroll: Option<f32>,
+    image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<ColorImage>>>>,
+}
+fn only_raw(v: Vec<PathBuf>) -> Vec<PathBuf> {
+    v.into_iter().filter(|p| photo_decode::is_raw(p)).collect()
+}
+fn at(x: f32, y: f32) -> Pos2 {
+    pos2(x, y)
+}
+fn script() -> Vec<Do> {
+    use Do::*;
+    use photo_core::params::{Combine, MaskPart, MaskShape};
+    let (cmd, no) = (Modifiers::COMMAND, Modifiers::NONE);
+    fn log_exposure(a: &mut App) {
+        let v = a.edit().get(Param::Exposure);
+        a.shots.log.push(format!("exposure {v}"));
+    }
+    vec![
+        Shot("00-empty"),
+        Call("import", |a| {
+            let s = PathBuf::from(std::env::var_os("PHOTO_SAMPLES").unwrap());
+            let all = vec![("Japan".into(), only_raw(photo_catalog::scan(&s)))];
+            a.work.import(all, photo_catalog::Placement::InPlace);
+        }),
+        Settle,
+        Call("select", |a| a.sel = a.list().into_iter().take(3).collect()),
+        Settle,
+        Shot("01-library-dark"),
+        Call("link", |a| {
+            let f = PathBuf::from(std::env::var_os("PHOTO_LINK").unwrap());
+            a.link_folder(&f, "24-08 - Istanbul");
+        }),
+        Settle,
+        Shot("01a-linked"),
+        Call("rate and label", |a| {
+            a.source = Source::All;
+            a.sel = a.list().into_iter().take(2).collect();
+            a.rate(4);
+            a.label(3);
+            a.flag(1);
+            a.toast = None;
+            let ok = a.change_project(
+                "Japan",
+                photo_catalog::Project {
+                    name: "Japan 2026".into(),
+                    mark: "flag:JP".into(),
+                    colour: 0,
+                },
+            );
+            let names: Vec<_> = a.projects.iter().map(|p| p.look.name.clone()).collect();
+            a.shots
+                .log
+                .push(format!("renamed {ok}, projects {names:?}"));
+        }),
+        // Drag the first project below the second one.
+        Drag(at(100.0, 283.0), at(100.0, 345.0)),
+        Settle,
+        Call("order", |a| {
+            let names: Vec<_> = a.projects.iter().map(|p| p.look.name.clone()).collect();
+            a.shots.log.push(format!("after drag {names:?}"));
+        }),
+        Shot("01b-days"),
+        Click(at(28.0, 918.0)),
+        Settle,
+        Shot("01c-cascade"),
+        Click(at(92.0, 918.0)),
+        Settle,
+        Shot("01d-folders"),
+        Call("new project", |a| {
+            let ok = a.new_project(photo_catalog::Project {
+                name: "Walks".into(),
+                mark: "mountain".into(),
+                colour: 4,
+            });
+            a.shots.log.push(format!("new project {ok}"));
+        }),
+        Settle,
+        Shot("01f-empty-project"),
+        Call("add", |a| {
+            let f = PathBuf::from(std::env::var_os("PHOTO_LINK").unwrap());
+            Dialog::add(a);
+            a.shots.mark = None;
+            let _ = f;
+        }),
+        Settle,
+        Shot("01g-add-empty"),
+        Call("add from", |a| {
+            let f = PathBuf::from(std::env::var_os("PHOTO_SAMPLES").unwrap());
+            Dialog::add_from(a, vec![f]);
+        }),
+        Settle,
+        Settle,
+        Settle,
+        Settle,
+        Shot("01h-add"),
+        Call("two folders", |a| {
+            let f = PathBuf::from(std::env::var_os("PHOTO_LINK").unwrap());
+            a.dialog = None;
+            a.source = Source::All;
+            let f = f
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .with_file_name("extra");
+            let to = f.with_file_name("tone").to_string_lossy().to_string();
+            a.cat.set_setting("import.folder", &to).unwrap();
+            Dialog::add_from(a, vec![f]);
+        }),
+        Settle,
+        Settle,
+        Settle,
+        Shot("01i-add-folder"),
+        // Choose "Copy into Tone", then one project for each folder, then "Add", by mouse.
+        Click(at(884.0, 489.0)),
+        Settle,
+        Click(at(928.0, 525.0)),
+        Settle,
+        Shot("01j-split"),
+        Click(at(972.0, 716.0)),
+        Settle,
+        Settle,
+        Call("added", |a| {
+            let v: Vec<_> = a
+                .projects
+                .iter()
+                .map(|p| format!("{} {}", p.look.name, p.count))
+                .collect();
+            let at = a.photos.iter().find(|p| p.trip == "Oslo");
+            let at = at.map(|p| p.path.display().to_string());
+            a.shots
+                .log
+                .push(format!("projects {v:?}, first file {at:?}"));
+        }),
+        Shot("01k-added"),
+        Call("dialog", |a| {
+            let e = a.projects[0].look.clone();
+            a.dialog = Some(Dialog::Project {
+                old: e.name.clone(),
+                new: e,
+            });
+        }),
+        Settle,
+        Shot("01e-project"),
+        Call("back", |a| {
+            a.dialog = None;
+            a.set_view(View::Days);
+            a.source = Source::Project("Japan 2026".into());
+        }),
+        Call("open", |a| {
+            let id = a.list()[4];
+            a.sel.clear();
+            a.open(id);
+        }),
+        Settle,
+        Slide("Exposure", 0.55),
+        Settle,
+        Call("after drag", log_exposure),
+        // The same slider again must not add a step.
+        Slide("Exposure", 0.7),
+        Slide("Exposure", 0.55),
+        Settle,
+        Call("steps", |a| {
+            let c = a.cur.unwrap();
+            let v: Vec<_> = a
+                .history(c)
+                .commits()
+                .iter()
+                .map(|c| c.label.clone())
+                .collect();
+            a.shots.log.push(format!("steps {v:?}"));
+        }),
+        Shot("02-edit-dark"),
+        Key(egui::Key::Z, cmd),
+        Settle,
+        Call("after undo", log_exposure),
+        Key(egui::Key::Z, cmd | Modifiers::SHIFT),
+        Settle,
+        Call("after redo", log_exposure),
+        Call("sections", |a| {
+            a.ui.open = [
+                Section::ColourMixer,
+                Section::ColourGrading,
+                Section::Effects,
+            ]
+            .into()
+        }),
+        Key(egui::Key::Y, no),
+        Settle,
+        Shot("03-side-by-side"),
+        Key(egui::Key::Y, Modifiers::SHIFT),
+        Call("curve", |a| a.ui.open = [Section::ToneCurve].into()),
+        Settle,
+        Shot("04-split-curve"),
+        // Click the line of each curve, then pull a second point up.
+        Curve(0.5, 0.5, 0.5, 0.5),
+        Curve(0.25, 0.27, 0.25, 0.10),
+        Settle,
+        Call("curve points", |a| {
+            let c = a.edit().curves;
+            a.shots.log.push(format!("RGB curve {:?}", c[0]));
+            a.ui.curve = 4;
+        }),
+        Settle,
+        Curve(0.7, 0.68, 0.7, 0.85),
+        Settle,
+        Call("blue points", |a| {
+            let c = a.edit().curves;
+            a.shots.log.push(format!("blue curve {:?}", c[3]));
+        }),
+        Shot("04a-curve-points"),
+        Call("regions", |a| a.ui.curve = 0),
+        Settle,
+        Curve(0.36, 0.36, 0.36, 0.42),
+        Settle,
+        Call("region value", |a| {
+            let v = a.edit().get(Param::CurveDarks);
+            a.shots.log.push(format!("darks {v}"));
+            a.ui.curve = 1;
+            a.ui.open = [
+                Section::WhiteBalance,
+                Section::Light,
+                Section::Presence,
+                Section::ColourMixer,
+            ]
+            .into();
+            a.ui.mixer_view = 1;
+            a.ui.band = 5;
+            let e = a.edit().with(Param::HueBlue, -30.0);
+            a.set(e, "Blue hue");
+        }),
+        Settle,
+        Shot("04c-basic-mixer"),
+        Call("clear curves", |a| {
+            let mut e = a.edit();
+            e.reset_section(Section::ToneCurve);
+            e.reset_section(Section::ColourMixer);
+            a.set(e, "Reset");
+        }),
+        Key(egui::Key::Y, Modifiers::SHIFT),
+        Call("lens", |a| {
+            a.ui.open = [Section::Lens].into();
+            let mut e = a.edit();
+            (e.lens_profile, e.lens_ca) = (true, true);
+            a.fit_lens(a.cur.unwrap(), &mut e);
+            let t = format!("lens {:?}", e.lens);
+            a.shots.log.push(t);
+            a.set(e, "Lens profile on");
+        }),
+        Settle,
+        Shot("04b-lens"),
+        Call("measure", |a| {
+            let p = a.photo(a.cur.unwrap()).unwrap().clone();
+            a.measuring = Some(p.id);
+            let edit = Box::new(a.edit());
+            a.work.push(crate::work::Job::Fringe {
+                id: p.id,
+                path: p.path,
+                edit,
+            });
+        }),
+        Settle,
+        Call("measured", |a| {
+            let e = a.edit();
+            let t = [Param::FringeRed, Param::FringeBlue].map(|p| e.get(p));
+            a.shots.log.push(format!("measured {t:?}"));
+        }),
+        Key(egui::Key::W, no),
+        Settle,
+        Shot("05-crop"),
+        Key(egui::Key::E, no),
+        Settle,
+        // A drag over the sign must remove it. A second drag in Heal mode must add a stroke.
+        Drag(at(925.0, 200.0), at(935.0, 640.0)),
+        Settle,
+        Shot("06-remove"),
+        Call("ai", |a| {
+            let mut e = a.edit();
+            e.removals[0].ai = true;
+            a.set(e, "Object 1 AI fill");
+        }),
+        Settle,
+        Settle,
+        Shot("06a-ai"),
+        Call("heal", |a| {
+            a.ui.heal = crate::heal::HealMode::Spot(photo_core::params::SpotKind::Clone);
+            let n = a.edit().removals.len();
+            a.shots.log.push(format!("removals {n}"));
+        }),
+        Drag(at(560.0, 690.0), at(640.0, 700.0)),
+        Settle,
+        Click(at(700.0, 120.0)),
+        Settle,
+        Call("count", |a| {
+            let e = a.edit();
+            let n = e.spots.iter().map(|s| s.stroke).max().unwrap_or(0);
+            a.shots
+                .log
+                .push(format!("spots {}, strokes {n}", e.spots.len()));
+        }),
+        Shot("06b-heal"),
+        Key(egui::Key::R, no),
+        Settle,
+        Shot("07-mask-new"),
+        Call("sky mask", |a| {
+            a.add_mask(
+                MaskShape::Colour {
+                    rgb: [0.42, 0.62, 0.85],
+                    range: 38.0,
+                },
+                Some("Blue sky"),
+            );
+            let mut e = a.edit();
+            let shape = MaskShape::Rectangle {
+                centre: [0.6, 0.45],
+                radius: [0.2, 0.2],
+            };
+            let part = MaskPart::new(shape, Combine::Subtract);
+            e.masks[0].parts.push(MaskPart {
+                angle: 25.0,
+                ..part
+            });
+            a.ui.part = 1;
+            a.set(e, "Subtract rectangle");
+            a.ui.closed.insert("New mask");
+        }),
+        Settle,
+        Shot("08-mask-sky"),
+        Call("only the light sliders", |a| {
+            a.ui.closed.extend(["New mask", "Masks", "Shape"]);
+        }),
+        Settle,
+        Settle,
+        // While this slider moves, the mask must not show. A moment later it is back.
+        Slide("Exposure", 0.7),
+        Call("moved", |a| {
+            let v = a.edit().masks[0].adjust[0];
+            a.shots.log.push(format!("mask exposure after a drag {v}"));
+        }),
+        Shot("08a-adjusting"),
+        Wait(260),
+        Shot("08b-after"),
+        Twice("Exposure"),
+        Settle,
+        Call("reset", |a| {
+            let v = a.edit().masks[0].adjust[0];
+            a.shots
+                .log
+                .push(format!("mask exposure after double-click {v}"));
+            a.ui.closed.clear();
+            a.ui.closed.insert("New mask");
+            let mut e = a.edit();
+            e.masks[0].tones[0] = [220.0, 90.0, 0.0];
+            e.masks[0].tones[2] = [40.0, 90.0, 20.0];
+            a.ui.wash = 0;
+            a.set(e, "Tones");
+        }),
+        Call("wash", |a| {
+            let mut e = a.edit();
+            e.masks[0].wash = [280.0, 80.0];
+            e.masks[0].adjust[0] = -1.0;
+            a.set(e, "Wash");
+            a.ui.show_mask = false;
+            a.ui.closed.extend(["Masks", "Shape", "Mask light"]);
+        }),
+        Settle,
+        Shot("09-mask-wash"),
+        Call("greens", |a| {
+            a.add_mask(
+                MaskShape::Colour {
+                    rgb: [0.30, 0.42, 0.18],
+                    range: 45.0,
+                },
+                Some("Greenery"),
+            );
+            a.ui.overlay = 3;
+            a.ui.closed.clear();
+        }),
+        Settle,
+        Shot("10-mask-greens"),
+        Call("detail", |a| {
+            a.add_mask(MaskShape::all()[8].clone(), None);
+            a.ui.closed.insert("New mask");
+        }),
+        Settle,
+        Shot("11-mask-detail"),
+        Call("brush", |a| {
+            a.add_mask(MaskShape::all()[0].clone(), None);
+            a.ui.overlay = 1;
+        }),
+        Settle,
+        Drag(at(600.0, 600.0), at(780.0, 500.0)),
+        Settle,
+        Shot("12-mask-brush"),
+        Call("top of masks", |a| {
+            a.ui.closed.clear();
+            a.ui.mask = 0;
+            a.ui.more_masks = false;
+        }),
+        Settle,
+        Shot("12a-mask-stack"),
+        Key(egui::Key::Q, no),
+        Key(egui::Key::Tab, no),
+        Settle,
+        Shot("13-panels-closed"),
+        Key(egui::Key::Tab, no),
+        Call("versions", |a| {
+            a.versions(|h| {
+                h.add_version();
+            });
+            let e = EditState::default().with(Param::Temp, 60.0);
+            a.set(e, "Temperature +60");
+            a.versions(|h| {
+                h.add_version();
+            });
+            let mut e = EditState::default().with(Param::Contrast, 40.0);
+            e.monochrome = true;
+            a.set(e, "Monochrome");
+            a.versions(|h| {
+                h.rename_version(0, "Clean");
+                h.rename_version(1, "Warm");
+                h.switch(1);
+            });
+        }),
+        Settle,
+        Settle,
+        // Drag the left panel wider, then rest on a button for its hint.
+        Drag(at(250.0, 500.0), at(330.0, 500.0)),
+        Hover(at(92.0, 918.0)),
+        Wait(40),
+        Shot("13a-versions"),
+        Call("width", |a| {
+            let t = format!("panel widths {:?}", a.widths);
+            a.shots.log.push(t);
+            a.widths[0] = 250.0;
+        }),
+        Call("prune", |a| {
+            let n = |a: &mut App| {
+                let c = a.cur.unwrap();
+                let h = a.history(c);
+                (h.commits().len(), h.versions().len())
+            };
+            let before = n(a);
+            a.prune(|h| h.prune_others());
+            let after = n(a);
+            a.undo(false);
+            let back = n(a);
+            a.shots.log.push(format!(
+                "prune: {before:?} to {after:?}, after undo {back:?}"
+            ));
+            a.dialog = Some(Dialog::Settings);
+        }),
+        Settle,
+        Settle,
+        Settle,
+        Shot("13c-settings"),
+        Call("export versions", |a| {
+            Dialog::export(a);
+            if let Some(Dialog::Export { which, folder, .. }) = &mut a.dialog {
+                *which = crate::dialogs::Which::All;
+                *folder = "C:/dev/photoeditor/target/check/tone/export".into();
+            }
+        }),
+        Settle,
+        Shot("13b-export-versions"),
+        Call("no dialog", |a| {
+            a.dialog = None;
+            a.versions(|h| h.switch(0));
+        }),
+        Settle,
+        Call("copy, library, paste", |a| {
+            a.copy();
+            a.library();
+            a.sel = a.list().into_iter().collect();
+            Dialog::paste(a);
+        }),
+        Settle,
+        Shot("14-paste"),
+        Call("export", |a| {
+            a.dialog = None;
+            Dialog::export(a);
+        }),
+        Settle,
+        Shot("15-export"),
+        Call("light", |a| {
+            a.dialog = None;
+            a.ctx.set_theme(Theme::Light);
+        }),
+        Settle,
+        Shot("16-library-light"),
+        Call("edit light", |a| {
+            a.sel.clear();
+            let id = a.list()[4];
+            a.open(id);
+            a.ui.closed.clear();
+            a.ui.open = [
+                Section::WhiteBalance,
+                Section::Light,
+                Section::ColourGrading,
+            ]
+            .into();
+        }),
+        Settle,
+        Shot("17-edit-light"),
+        Key(egui::Key::W, no),
+        Settle,
+        Shot("18-crop-light"),
+        Key(egui::Key::R, no),
+        Settle,
+        Shot("19-mask-light"),
+        Key(egui::Key::Q, no),
+        // The maximise button, by mouse. It sits 69 px from the right edge.
+        Click(at(1431.0, 23.0)),
+        Settle,
+        Settle,
+        Call("maximised", |a| {
+            let v = a.ctx.input(|i| {
+                format!(
+                    "maximised {:?} {:?}",
+                    i.viewport().maximized,
+                    i.viewport().outer_rect
+                )
+            });
+            a.shots.log.push(v);
+            a.ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }),
+        Settle,
+        Settle,
+        Call("restored", |a| {
+            let v = a.ctx.input(|i| {
+                format!(
+                    "restored {:?} {:?}",
+                    i.viewport().maximized,
+                    i.viewport().outer_rect
+                )
+            });
+            a.shots.log.push(v);
+        }),
+        Call("small window", |a| {
+            a.ctx
+                .send_viewport_cmd(ViewportCommand::InnerSize(vec2(980.0, 620.0)))
+        }),
+        Settle,
+        Settle,
+        Shot("20-small"),
+        // The mouse wheel must move the filmstrip.
+        Wheel(at(500.0, 540.0)),
+        Settle,
+        Settle,
+        Shot("21-wheel"),
+        Quit,
+    ]
+}
+/// Screens that are easy to forget: light mode, a small window, long names, empty lists, missing files.
+fn details() -> Vec<Do> {
+    use Do::*;
+    fn size(a: &mut App, w: f32, h: f32) {
+        a.ctx
+            .send_viewport_cmd(ViewportCommand::InnerSize(vec2(w, h)));
+    }
+    let no = Modifiers::NONE;
+    vec![
+        Call("light", |a| a.ctx.set_theme(Theme::Light)),
+        Settle,
+        Shot("a-first-start"),
+        Call("import", |a| {
+            let s = PathBuf::from(std::env::var_os("PHOTO_SAMPLES").unwrap());
+            let l = PathBuf::from(std::env::var_os("PHOTO_LINK").unwrap());
+            let name = "A long journey through Italy, Austria and Slovenia in autumn 2026";
+            let all = vec![
+                (name.into(), only_raw(photo_catalog::scan(&s))),
+                ("Istanbul".into(), photo_catalog::scan(&l)),
+            ];
+            a.work.import(all, photo_catalog::Placement::InPlace);
+        }),
+        Settle,
+        Shot("b-folders"),
+        Call("project", |a| {
+            a.set_view(View::Days);
+            a.source = a
+                .projects
+                .iter()
+                .find(|p| p.count == 5)
+                .map(|p| Source::Project(p.look.name.clone()))
+                .unwrap();
+        }),
+        Settle,
+        Shot("c-long-name"),
+        Call("small", |a| size(a, 980.0, 620.0)),
+        Settle,
+        Wait(30),
+        Shot("d-small-library"),
+        Call("filter", |a| a.filter = Filter::Picks),
+        Settle,
+        Shot("e-no-match"),
+        Call("edit", |a| {
+            a.filter = Filter::All;
+            let id = a.list()[4];
+            a.open(id);
+        }),
+        Settle,
+        Key(egui::Key::V, no),
+        Settle,
+        Shot("f-small-compare"),
+        Key(egui::Key::B, no),
+        Call("settings", |a| a.dialog = Some(Dialog::Settings)),
+        Settle,
+        Settle,
+        Settle,
+        Shot("g-small-settings"),
+        Call("keys", |a| a.dialog = Some(Dialog::Keys)),
+        Settle,
+        Settle,
+        Settle,
+        Shot("h-small-keys"),
+        Call("add", |a| {
+            a.dialog = None;
+            size(a, 1500.0, 940.0);
+            let f = PathBuf::from(std::env::var_os("PHOTO_LINK").unwrap());
+            Dialog::add_from(a, vec![f]);
+        }),
+        Settle,
+        Wait(60),
+        Shot("i-add-light"),
+        Call("missing", |a| {
+            a.dialog = None;
+            let i = a
+                .photos
+                .iter()
+                .position(|p| p.ext().eq_ignore_ascii_case("jpg"))
+                .unwrap();
+            a.photos[i].path = "C:/gone/IMG_0001.jpg".into();
+            a.photos[i].missing = true;
+            let id = a.photos[i].id;
+            a.source = Source::All;
+            a.open(id);
+        }),
+        Settle,
+        Wait(60),
+        Shot("j-missing"),
+        Quit,
+    ]
+}
+/// A normal session with the keyboard and the mouse: sort, edit, copy, export.
+fn flow() -> Vec<Do> {
+    use Do::*;
+    let (cmd, no) = (Modifiers::COMMAND, Modifiers::NONE);
+    fn note(a: &mut App, what: &str) {
+        let v: Vec<_> = a
+            .photos
+            .iter()
+            .map(|p| (p.rating, p.flag, p.edited))
+            .collect();
+        let at = a
+            .cur
+            .or(a.anchor)
+            .and_then(|c| a.list().iter().position(|x| *x == c));
+        a.shots.log.push(format!("{what}: at {at:?}, photos {v:?}"));
+    }
+    vec![
+        Call("import", |a| {
+            let s = PathBuf::from(std::env::var_os("PHOTO_SAMPLES").unwrap());
+            let all = vec![("Japan".into(), only_raw(photo_catalog::scan(&s)))];
+            a.work.import(all, photo_catalog::Placement::InPlace);
+        }),
+        Settle,
+        Call("first", |a| {
+            a.advance = true;
+            a.widths = [264.0, 560.0];
+            let id = a.list()[0];
+            a.open(id);
+        }),
+        Settle,
+        // Sort: four stars, a pick, a reject. Each goes on to the next photo.
+        Key(egui::Key::Num4, no),
+        Settle,
+        Key(egui::Key::A, no),
+        Settle,
+        Key(egui::Key::S, no),
+        Settle,
+        Call("sorted", |a| note(a, "after 4, A, S")),
+        // A slider, and then the arrow key must still change the photo.
+        Slide("Exposure", 0.6),
+        Settle,
+        Key(egui::Key::ArrowLeft, no),
+        Settle,
+        Call("arrow", |a| note(a, "after a slider and Left")),
+        Key(egui::Key::ArrowRight, no),
+        Settle,
+        Shot("a-wide-panel"),
+        Call("curve", |a| a.ui.open = [Section::ToneCurve].into()),
+        Settle,
+        Shot("b-wide-curve"),
+        // The mouse over a preset shows it on the photo.
+        Hover(at(70.0, 191.0)),
+        Wait(20),
+        Settle,
+        Shot("c-preset-preview"),
+        Hover(at(700.0, 400.0)),
+        Wait(5),
+        Call("no preview", |a| note(a, "after the preset preview")),
+        // Copy to all others, then take it back in the library.
+        Key(egui::Key::C, cmd),
+        Key(egui::Key::G, no),
+        Settle,
+        Key(egui::Key::A, cmd),
+        Key(egui::Key::V, cmd),
+        Settle,
+        Call("pasted", |a| note(a, "after paste to all")),
+        Key(egui::Key::Z, cmd),
+        Settle,
+        Call("undone", |a| note(a, "after undo")),
+        Shot("d-library"),
+        Call("rejected", |a| {
+            a.source = Source::Rejected;
+            a.sel.clear();
+        }),
+        Settle,
+        Shot("e-rejected"),
+        Call("export", |a| {
+            a.source = Source::All;
+            let id = a.list()[3];
+            a.sel = [id].into();
+            let f = "C:/dev/photoeditor/target/check/tone/flow";
+            a.cat.set_setting("export.folder", f).unwrap();
+        }),
+        Key(egui::Key::E, cmd | Modifiers::SHIFT),
+        Settle,
+        Wait(10),
+        Shot("f-exported"),
+        Key(egui::Key::R, cmd | Modifiers::SHIFT),
+        Settle,
+        Call("reset", |a| note(a, "after reset")),
+        Quit,
+    ]
+}
+/// Opens photos from the library, and takes a picture at once and again later. Both must be equal.
+fn first() -> Vec<Do> {
+    use Do::*;
+    fn pick(a: &mut App, n: usize) {
+        a.library();
+        let id = a.list()[n];
+        a.sel = [id].into();
+        a.anchor = Some(id);
+    }
+    fn open(a: &mut App) {
+        let id = a.sel.first().copied().unwrap();
+        let ready = a.images.iter().any(|x| x.0 == id && x.1 == Level::Half);
+        a.shots
+            .log
+            .push(format!("ready before Edit opens: {ready}"));
+        a.open(id);
+    }
+    vec![
+        Call("import", |a| {
+            let s = PathBuf::from(std::env::var_os("PHOTO_SAMPLES").unwrap());
+            let all = vec![("Japan".into(), only_raw(photo_catalog::scan(&s)))];
+            a.work.import(all, photo_catalog::Placement::InPlace);
+        }),
+        Settle,
+        // After a look at the photo in the library, as people do.
+        Call("pick", |a| pick(a, 1)),
+        Wait(120),
+        Settle,
+        Call("open", open),
+        Wait(3),
+        Shot("a1"),
+        Settle,
+        Wait(120),
+        Shot("a2"),
+        // Straight away, before it can load.
+        Call("pick and open", |a| {
+            pick(a, 3);
+            open(a);
+        }),
+        Wait(3),
+        Shot("b1"),
+        Wait(10),
+        Shot("b2"),
+        Settle,
+        Wait(120),
+        Shot("b3"),
+        // Back to the library and into Edit again.
+        Call("library", |a| a.library()),
+        Settle,
+        Call("again", open),
+        Wait(3),
+        Shot("c1"),
+        Quit,
+    ]
+}
+/// When the program started.
+pub static BORN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+/// Speed and memory with a copy of a real library (PHOTO_BENCH). The log gets the results.
+fn bench() -> Vec<Do> {
+    use Do::*;
+    fn log(a: &mut App, t: String) {
+        a.shots.log.push(t);
+    }
+    /// Time since the last mark.
+    fn lap(a: &mut App, what: &str) {
+        let now = Instant::now();
+        let d = now - a.shots.mark.replace(now).unwrap_or(now);
+        log(a, format!("{what}: {:.0} ms", d.as_secs_f64() * 1e3));
+    }
+    /// Stands still, so that a program outside can read the memory use.
+    fn hold(a: &mut App, what: &str) {
+        let f = std::env::var_os("PHOTO_SHOTS").unwrap();
+        let _ = std::fs::write(PathBuf::from(f).join("phase.txt"), what);
+        std::thread::sleep(std::time::Duration::from_millis(2600));
+        a.shots.mark = Some(Instant::now());
+        a.shots.times.clear();
+    }
+    /// The slowest frames since the last hold.
+    fn frames(a: &mut App, what: &str) {
+        let mut v = std::mem::take(&mut a.shots.times);
+        v.sort_by(f32::total_cmp);
+        if let Some(top) = v.last().copied() {
+            let at = |k: f32| v[((v.len() - 1) as f32 * k) as usize] * 1e3;
+            let (n, mid, slow, top) = (v.len(), at(0.5), at(0.95), top * 1e3);
+            log(
+                a,
+                format!(
+                    "{what}: {n} frames, middle {mid:.2} ms, slow {slow:.2} ms, slowest {top:.1} ms"
+                ),
+            );
+        }
+    }
+    fn go(a: &mut App, d: isize) {
+        a.shots.mark = Some(Instant::now());
+        a.step(d);
+    }
+    let mut v = vec![
+        Call("first frame", |a| {
+            let t = BORN.get().map_or(0.0, |b| b.elapsed().as_secs_f64() * 1e3);
+            log(a, format!("start to first frame: {t:.0} ms"));
+            a.view = View::Days;
+            a.source = Source::All;
+        }),
+        Settle,
+        Call("thumbs", |a| {
+            let t = BORN.get().map_or(0.0, |b| b.elapsed().as_secs_f64() * 1e3);
+            let n = a.photos.len();
+            log(
+                a,
+                format!("start to all pictures on screen, {n} photos: {t:.0} ms"),
+            );
+            hold(a, "library, after the start");
+        }),
+        Scroll(400),
+        Call("scrolled", |a| frames(a, "scroll by day")),
+        Settle,
+        Call("jump", |a| {
+            lap(a, "scroll until the pictures are there");
+            a.view = View::Cascade;
+            a.shots.times.clear();
+        }),
+        Scroll(400),
+        Call("scrolled 2", |a| frames(a, "scroll cascade")),
+        Settle,
+        Call("hold", |a| {
+            hold(a, "library, after scrolling");
+            a.view = View::Days;
+            let l = a.list();
+            let id = l[l.len() / 2];
+            a.sel = [id].into();
+            a.shots.mark = Some(Instant::now());
+            a.open(id);
+        }),
+        Sharp,
+        Call("open", |a| lap(a, "open a RAW file, nothing ready")),
+        Settle,
+        Call("hold", |a| {
+            hold(a, "edit, one photo");
+            go(a, 1);
+        }),
+    ];
+    for _ in 0..6 {
+        v.push(Sharp);
+        v.push(Call("next", |a| lap(a, "next photo, after a short look")));
+        v.push(Settle);
+        v.push(Call("go", |a| go(a, 1)));
+    }
+    for _ in 0..6 {
+        v.push(Sharp);
+        v.push(Call("next at once", |a| {
+            lap(a, "next photo, at once");
+            go(a, 1);
+        }));
+    }
+    v.extend([
+        Settle,
+        Call("hold", |a| {
+            hold(a, "edit, after 13 photos");
+            let e = a
+                .edit()
+                .with(Param::Clarity, 20.0)
+                .with(Param::Sharpen, 40.0);
+            a.live(e);
+            a.shots.frames = Some((a.frame, Instant::now()));
+        }),
+        Frames,
+        Call("fps", |a| {
+            frames(a, "slider, whole photo");
+            a.shots.mark = Some(Instant::now());
+            a.ui.zoom = Zoom::Times(1.0);
+        }),
+        Wait(4),
+        Settle,
+        Call("full", |a| {
+            lap(a, "100% view ready");
+            hold(a, "edit, at 100%");
+            a.shots.frames = Some((a.frame, Instant::now()));
+        }),
+        Frames,
+        Call("fps", |a| {
+            frames(a, "slider at 100%");
+            a.wip = None;
+            a.ui.zoom = Zoom::Fit;
+            a.shots.mark = Some(Instant::now());
+            a.library();
+        }),
+        Wait(2),
+        Call("back", |a| lap(a, "back to the library")),
+        Settle,
+        Call("hold", |a| {
+            hold(a, "library, after editing");
+            a.shots.times.clear();
+        }),
+        Wait(120),
+        Call("idle", |a| {
+            frames(a, "library, standing still");
+            let t = Instant::now();
+            let r = a.reload();
+            a.check(r);
+            let t = t.elapsed().as_secs_f64() * 1e3;
+            log(a, format!("read the photo list again: {t:.0} ms"));
+        }),
+        Quit,
+    ]);
+    v
+}
+/// Speed and memory with a large library. The log gets the results.
+fn stress() -> Vec<Do> {
+    use Do::*;
+    fn mark(a: &mut App, what: &str) {
+        let now = Instant::now();
+        let last = a.shots.mark.replace(now).unwrap_or(now);
+        let t = format!("{what}: {:.2?}", now - last);
+        a.shots.log.push(t);
+    }
+    fn hold(a: &mut App, what: &str) {
+        mark(a, what);
+        let f = std::env::var_os("PHOTO_SHOTS").unwrap();
+        let _ = std::fs::write(PathBuf::from(f).join("phase.txt"), what);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        a.shots.mark = Some(Instant::now());
+    }
+    vec![
+        Call("start", |a| {
+            hold(a, "empty");
+            let s = PathBuf::from(std::env::var_os("PHOTO_SAMPLES").unwrap());
+            let f = only_raw(photo_catalog::scan(&s));
+            a.work
+                .import(vec![("Many".into(), f)], photo_catalog::Placement::InPlace);
+        }),
+        Settle,
+        Call("imported", |a| {
+            let n = a.photos.len();
+            hold(a, &format!("import of {n} photos"));
+            let v = a.list();
+            a.scroll_to = Some(v[v.len() / 2]);
+        }),
+        Settle,
+        Call("scrolled", |a| {
+            hold(a, "library after a jump to the middle");
+            let v = a.list();
+            let e = EditState::default()
+                .with(Param::Exposure, 0.3)
+                .with(Param::Clarity, 20.0);
+            a.bulk(&v, &e, &[Section::Light, Section::Presence], "Bulk");
+            mark(a, "bulk edit saved");
+        }),
+        Settle,
+        Call("redrawn", |a| {
+            mark(a, "visible thumbnails redrawn");
+            a.undo(false);
+            mark(a, "bulk undo saved");
+            let v = a.list();
+            a.open(v[10]);
+        }),
+        Settle,
+        Call("opened", |a| {
+            hold(a, "photo open and next one ready");
+            a.ui.zoom = Zoom::Times(1.0);
+        }),
+        Settle,
+        Call("zoomed", |a| {
+            hold(a, "full size at 100%");
+            a.shots.frames = Some((a.frame, Instant::now()));
+        }),
+        Frames,
+        Quit,
+    ]
+}
+/// Adds the scripted input to this frame.
+pub fn input(a: &mut App, raw: &mut RawInput) {
+    let now = a.shots.at;
+    if let Some(Do::Slide(label, to)) = a.shots.steps.as_ref().and_then(|s| s.get(now)) {
+        let (label, to) = (*label, *to);
+        let bar: Option<Rect> = a.ctx.data(|d| d.get_temp(Id::unique(("slider", label))));
+        let Some(b) = bar else {
+            a.shots.log.push(format!("no slider {label}"));
+            a.shots.at += 1;
+            return;
+        };
+        let q = pos2(b.left() + b.width() * to, b.center().y);
+        a.shots.steps.as_mut().unwrap()[now] = Do::Drag(b.center(), q);
+    }
+    if let Some(Do::Curve(x, y, u, v)) = a.shots.steps.as_ref().and_then(|s| s.get(now)) {
+        let (x, y, u, v) = (*x, *y, *u, *v);
+        let r: Rect = a
+            .ctx
+            .data(|d| d.get_temp(Id::unique("curve")))
+            .expect("a curve");
+        let to = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.bottom() - y * r.height());
+        a.shots.steps.as_mut().unwrap()[now] = Do::Drag(to(x, y), to(u, v));
+    }
+    let Some(steps) = &a.shots.steps else { return };
+    let Some(s) = steps.get(a.shots.at) else {
+        return;
+    };
+    let button = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let n = a.shots.sub;
+    let mut next = false;
+    raw.focused = true;
+    match s {
+        Do::Drag(p, q) => {
+            raw.events
+                .retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerGone));
+            match n {
+                0 => raw.events.push(Event::PointerMoved(*p)),
+                1 => raw.events.push(button(*p, true)),
+                2..=13 => raw
+                    .events
+                    .push(Event::PointerMoved(p.lerp(*q, (n - 1) as f32 / 12.0))),
+                14 => raw.events.push(button(*q, false)),
+                _ => next = true,
+            }
+        }
+        Do::Click(p) => match n {
+            0 => raw.events.push(Event::PointerMoved(*p)),
+            // The dialog must be under the pointer before the press.
+            1 if a.dialog.is_some() && a.shots.quiet < 5 => {
+                a.shots.quiet += 1;
+                let l = a.ctx.layer_id_at(*p);
+                let at = a.ctx.input(|i| i.pointer.latest_pos());
+                a.shots
+                    .log
+                    .push(format!("click {p:?}: pointer {at:?}, layer {l:?}"));
+                return;
+            }
+            1 => raw.events.push(button(*p, true)),
+            2 => raw.events.push(button(*p, false)),
+            _ => next = true,
+        },
+        Do::Hover(p) => {
+            raw.events.push(Event::PointerMoved(*p));
+            next = n > 2;
+        }
+        Do::Wait(k) => next = n >= *k,
+        Do::Scroll(k) => {
+            a.shots.scroll = Some(n as f32 / *k as f32);
+            next = n >= *k;
+        }
+        Do::Twice(label) => {
+            let bar: Option<Rect> = a.ctx.data(|d| d.get_temp(Id::unique(("slider", *label))));
+            let b = bar.expect("a slider");
+            let p = pos2(b.left() + b.width() * 0.2, b.center().y);
+            match n {
+                0 | 1 => raw.events.push(Event::PointerMoved(p)),
+                2 | 4 => raw.events.push(button(p, true)),
+                3 | 5 => raw.events.push(button(p, false)),
+                _ => next = true,
+            }
+        }
+        Do::Wheel(p) => match n {
+            0..=3 => raw.events.push(Event::PointerMoved(*p)),
+            4..=8 => raw.events.push(Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0.0, -1.0),
+                phase: TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: Modifiers::NONE,
+            }),
+            _ => next = true,
+        },
+        Do::Key(k, m) => match n {
+            0 => {
+                raw.events.push(Event::ModifiersChanged(*m));
+                raw.events.push(Event::Key {
+                    key: *k,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: *m,
+                })
+            }
+            1 => {
+                raw.events.push(Event::Key {
+                    key: *k,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: *m,
+                });
+                raw.events.push(Event::ModifiersChanged(Modifiers::NONE))
+            }
+            _ => next = true,
+        },
+        _ => return,
+    }
+    if next {
+        a.shots.at += 1;
+        a.shots.sub = 0;
+    } else {
+        a.shots.sub += 1;
+    }
+}
+pub fn run(a: &mut App, ctx: &Context) {
+    let Some(dir) = std::env::var_os("PHOTO_SHOTS").map(PathBuf::from) else {
+        return;
+    };
+    ctx.request_repaint();
+    if a.shots.steps.is_none() {
+        let _ = std::fs::create_dir_all(&dir);
+        a.ctx.set_theme(Theme::Dark);
+        a.shots.steps = Some(if std::env::var_os("PHOTO_BENCH").is_some() {
+            bench()
+        } else if std::env::var_os("PHOTO_STRESS").is_some() {
+            stress()
+        } else if std::env::var_os("PHOTO_DETAILS").is_some() {
+            details()
+        } else if std::env::var_os("PHOTO_FLOW").is_some() {
+            flow()
+        } else if std::env::var_os("PHOTO_FIRST").is_some() {
+            first()
+        } else {
+            script()
+        });
+        a.shots.started = Some(Instant::now());
+    }
+    let busy = !a.asked.is_empty()
+        || a.work.long_job.is_some()
+        || a.follow.busy.is_some()
+        || a.measuring.is_some()
+        || a.thumbs.values().any(|t| t.asked.is_some());
+    let n = a.shots.sub;
+    let at = a.shots.at;
+    let go = |a: &mut App| {
+        a.shots.at += 1;
+        a.shots.sub = 0;
+    };
+    match &a.shots.steps.as_ref().unwrap().get(at) {
+        Some(Do::Call(name, f)) => {
+            let f = *f;
+            let t = format!("step: {name}");
+            a.shots.log.push(t);
+            go(a);
+            f(a);
+        }
+        Some(Do::Sharp) => {
+            let id = a.cur.unwrap();
+            if a.sharp(id) && a.panes[0].key.is_some() && n > 1 {
+                go(a);
+            } else {
+                a.shots.sub += 1;
+            }
+        }
+        Some(Do::Settle) => {
+            a.shots.quiet = if busy { 0 } else { a.shots.quiet + 1 };
+            if a.shots.quiet > 12 || a.shots.started.unwrap().elapsed().as_secs() > 100 {
+                a.shots.quiet = 0;
+                go(a);
+            }
+        }
+        Some(Do::Shot(name)) => {
+            let name = *name;
+            if n == 0 {
+                let slot = a.shots.image.clone();
+                ctx.send_viewport_cmd(ViewportCommand::Screenshot(ScreenshotCallback::new(
+                    move |i| *slot.lock().unwrap() = Some(i),
+                )));
+                a.shots.sub = 1;
+            } else if let Some(i) = {
+                let v = a.shots.image.lock().unwrap().take();
+                v
+            } {
+                let _ = image::save_buffer(
+                    dir.join(format!("{name}.png")),
+                    i.as_raw(),
+                    i.resolution()[0] as u32,
+                    i.resolution()[1] as u32,
+                    image::ColorType::Rgba8,
+                );
+                if let Some(t) = &a.toast {
+                    let t = format!("{name}: {}", t.0);
+                    a.shots.log.push(t);
+                }
+                go(a);
+            }
+        }
+        Some(Do::Frames) => {
+            let (from, t) = a.shots.frames.unwrap();
+            let n = a.frame - from;
+            let e = a.edit().with(Param::Exposure, (n % 40) as f32 * 0.05);
+            a.live(e);
+            if n >= 200 {
+                a.wip = None;
+                let t = format!(
+                    "slider drag at 100%: {:.0} frames per second",
+                    n as f32 / t.elapsed().as_secs_f32()
+                );
+                a.shots.log.push(t);
+                go(a);
+            }
+        }
+        Some(Do::Quit) => {
+            let _ = std::fs::write(dir.join("log.txt"), a.shots.log.join("\n"));
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
+        _ => {}
+    }
+}

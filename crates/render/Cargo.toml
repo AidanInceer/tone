@@ -1,0 +1,17 @@
+[package]
+name = "photo-render"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.105"
+bytemuck = "1.25.2"
+half = { version = "2.7.1", features = ["bytemuck"] }
+photo-core = { version = "0.1.0", path = "../core" }
+photo-decode = { version = "0.1.0", path = "../decode" }
+pollster = "1.0.3"
+rayon = "1.12.0"
+wgpu = "30"
+
+[dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
