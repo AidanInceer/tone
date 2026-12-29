@@ -107,6 +107,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { pattern: "Tone-*", merge-multiple: true }
-      - run: gh release create "$GITHUB_REF_NAME" Tone-* --repo "$GITHUB_REPOSITORY" --draft --title "Tone ${GITHUB_REF_NAME#v}" --notes "See the README for how to install."
+      # A release that exists already, such as a draft that was just published, stays as it is.
+      - run: gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" || gh release create "$GITHUB_REF_NAME" Tone-* --repo "$GITHUB_REPOSITORY" --draft --title "Tone ${GITHUB_REF_NAME#v}" --notes "See the README for how to install."
         env:
           GH_TOKEN: ${{ github.token }}
