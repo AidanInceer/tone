@@ -1,3 +1,5 @@
+<img src="design/logo/tone-256.png" alt="" width="72">
+
 # Tone
 
 **Sort, edit and share your photos, all on your own computer.** Tone is a free photo library and RAW editor for Windows, Mac and Linux. There is no account and no subscription. Your photos never leave your computer, and Tone never changes your originals.

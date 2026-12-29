@@ -490,10 +490,15 @@ pub fn icon(p: &Painter, r: Rect, i: Icon, colour: Color32) {
     cut(&mut line);
 }
 
-/// The logo without its square: a circle, half light and half dark. The shape matches icon.py.
-pub fn logo(p: &Painter, r: Rect, ink: Color32) {
-    let (c, rad) = (r.center(), r.width() * 0.4);
-    let w = (r.width() * 0.08).max(1.6);
+/// The logo without its square: a circle, half light and half dark, with a T that changes sides in
+/// the middle. `ground` is the colour behind it. The shape matches icon.py.
+pub fn logo(p: &Painter, r: Rect, ink: Color32, ground: Color32) {
+    // The circle fills the box. Lines of the T sit on whole pixels, so that it is sharp when it is small.
+    let px = p.ctx().pixels_per_point();
+    let snap = |v: f32| (v * px).round() / px;
+    let k = r.width() / 47.0;
+    let c = Pos2::new(snap(r.center().x), snap(r.center().y));
+    let (rad, w) = (21.0 * k, (3.5 * k).max(1.5));
     p.circle_stroke(c, rad, Stroke::new(w, ink));
     // The half goes on top and reaches into the ring, so that no seam shows.
     let half = (0..=48).map(|i| (i as f32 / 48.0 * 180.0 - 90.0).to_radians());
@@ -501,4 +506,12 @@ pub fn logo(p: &Painter, r: Rect, ink: Color32) {
         .map(|a| c + vec2(a.cos(), a.sin()) * (rad + w / 2.0))
         .collect();
     p.add(egui::Shape::convex_polygon(half, ink, Stroke::NONE));
+    let [wide, stem, top, bottom, bar] = [13.3, 5.2, -12.5, 14.0, 8.0].map(|v| snap(v * k));
+    for (side, colour) in [(-1.0, ink), (1.0, ground)] {
+        for (x, y0, y1) in [(wide, top, top + bar), (stem, top, bottom)] {
+            let a = c + vec2(0.0, y0);
+            let b = c + vec2(side * x, y1);
+            p.rect_filled(Rect::from_two_pos(a, b), 0.0, colour);
+        }
+    }
 }

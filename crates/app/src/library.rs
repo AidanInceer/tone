@@ -278,7 +278,7 @@ impl App {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.3);
             let (mark, _) = ui.allocate_exact_size(Vec2::splat(84.0), Sense::hover());
-            logo(ui.painter(), mark, p.ink);
+            logo(ui.painter(), mark, p.ink, p.panel);
             ui.add_space(12.0);
             ui.label(RichText::new("Welcome to Tone").font(bold(22.0)));
             let text = "Add a folder or a memory card. You can also drop files here.";
