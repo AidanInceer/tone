@@ -58,7 +58,7 @@ pub struct AddForm {
 
 /// The folder for imported photos if the user did not choose one.
 pub fn tone_folder() -> PathBuf {
-    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Tone")
+    crate::system::home().join("Tone")
 }
 /// Folders that cameras make, such as 100CANON or DCIM. Their names say nothing about the photos.
 fn camera_folder(n: &str) -> bool {
@@ -105,8 +105,7 @@ impl AddForm {
         // Card readers can be slow to answer, so look for memory cards in the background.
         let (t, ctx) = (tell.clone(), a.ctx.clone());
         std::thread::spawn(move || {
-            let disks = ('D'..='Z').map(|c| PathBuf::from(format!("{c}:\\DCIM")));
-            let _ = t.send(News::Cards(disks.filter(|d| d.is_dir()).collect()));
+            let _ = t.send(News::Cards(crate::system::cards()));
             ctx.request_repaint();
         });
         let here = match &a.source {

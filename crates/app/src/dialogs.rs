@@ -57,7 +57,7 @@ pub enum Dialog {
     Keys,
 }
 fn pictures() -> PathBuf {
-    PathBuf::from(std::env::var_os("USERPROFILE").unwrap_or_default()).join("Pictures")
+    crate::system::home().join("Pictures")
 }
 
 impl Dialog {
@@ -279,9 +279,7 @@ impl App {
                             ui.add_space(6.0);
                             let b = Button::new(RichText::new("Open folder").color(f));
                             if ui.add(b.fill(c)).clicked() {
-                                let _ = std::process::Command::new("explorer.exe")
-                                    .arg(folder)
-                                    .spawn();
+                                let _ = crate::system::open_folder(folder);
                             }
                         });
                     });
@@ -556,7 +554,7 @@ impl App {
             Dialog::Prune(names) => {
                 title(ui, "Remove the other versions?");
                 let list = names.join(", ");
-                ui.label(format!("This removes these versions and their steps: {list}. Ctrl+Z brings them back until your next change."));
+                ui.label(crate::system::keys(&format!("This removes these versions and their steps: {list}. Ctrl+Z brings them back until your next change.")));
                 let (ok, no) = foot(ui, "Prune others", true);
                 if ok {
                     self.prune(|h| h.prune_others());
@@ -613,8 +611,9 @@ impl App {
                 ui.add_space(6.0);
                 let now = self.ctx.options(|o| o.theme_preference);
                 let mut t = now;
+                let same = format!("Same as {}", crate::system::NAME);
                 let items = [
-                    (ThemePreference::System, "Same as Windows"),
+                    (ThemePreference::System, same.as_str()),
                     (ThemePreference::Light, "Light"),
                     (ThemePreference::Dark, "Dark"),
                 ];

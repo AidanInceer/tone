@@ -211,14 +211,27 @@ fn brightness(img: &LinearImage, from: [f32; 2], size: [f32; 2]) -> f32 {
     v.sort_by(f32::total_cmp);
     (0.85 / v[4096 * 95 / 100].max(0.02)).clamp(0.5, 8.0)
 }
+/// The program that runs the model, as each system names it.
+const RUNTIME_FILE: &str = if cfg!(windows) {
+    "runtime/onnxruntime.dll"
+} else if cfg!(target_os = "macos") {
+    "runtime/libonnxruntime.dylib"
+} else {
+    "runtime/libonnxruntime.so"
+};
+/// Another folder to look in: `models` in the folder of the library.
+pub fn also_in(data: PathBuf) {
+    let _ = DATA.set(data);
+}
+static DATA: OnceLock<PathBuf> = OnceLock::new();
 /// The folder with the model. It is next to the app, or above it for a build that was not installed.
 fn folder() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let is =
-        |d: &PathBuf| d.join("migan.onnx").is_file() && d.join("runtime/onnxruntime.dll").is_file();
+    let is = |d: &PathBuf| d.join("migan.onnx").is_file() && d.join(RUNTIME_FILE).is_file();
     exe.ancestors()
         .skip(1)
         .take(9)
+        .chain(DATA.get().map(PathBuf::as_path))
         .map(|d| d.join("models"))
         .find(is)
 }
@@ -232,7 +245,7 @@ pub fn model() -> Result<Arc<Model>> {
     let mut m = MODEL.lock().unwrap();
     if m.is_none() {
         *m = folder().and_then(|d| {
-            let (runtime, model) = (d.join("runtime/onnxruntime.dll"), d.join("migan.onnx"));
+            let (runtime, model) = (d.join(RUNTIME_FILE), d.join("migan.onnx"));
             Model::load(&runtime, &model).ok().map(Arc::new)
         });
     }

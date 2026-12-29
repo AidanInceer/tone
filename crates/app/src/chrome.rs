@@ -3,6 +3,7 @@ use crate::{
     app::*,
     dialogs::Dialog,
     library::frame,
+    system::MAC,
     theme::{Icon, LINE, ROUND, bold, icon, logo, pal},
     widgets::*,
 };
@@ -12,7 +13,9 @@ const HEIGHT: f32 = 46.0;
 /// Smallest, normal and largest width of the left and the right panel.
 pub const PANELS: [(f32, f32, f32); 2] = [(210.0, 250.0, 440.0), (300.0, 350.0, 560.0)];
 /// Buttons that act on the whole window sit in a row of this width.
-const BUTTONS: f32 = 3.0 * 46.0;
+const BUTTONS: f32 = if MAC { 0.0 } else { 3.0 * 46.0 };
+/// Room for the round buttons of a Mac window.
+const MAC_BUTTONS: f32 = 74.0;
 
 impl App {
     pub fn top_bar(&mut self, ui: &mut Ui) {
@@ -31,8 +34,10 @@ impl App {
                 } else if bar.drag_started_by(PointerButton::Primary) {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
                 }
+                let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                let start = if MAC && !full { MAC_BUTTONS } else { 12.0 };
                 let left = Rect::from_min_max(
-                    r.min + vec2(12.0, 0.0),
+                    r.min + vec2(start, 0.0),
                     pos2(r.center().x - 60.0, r.bottom()),
                 );
                 let left_end = ui
@@ -123,7 +128,9 @@ impl App {
                     )
                     .inner;
                 self.file_title(ui, r, left_end + 12.0, right_end - 12.0);
-                self.window_buttons(ui, r, max);
+                if !MAC {
+                    self.window_buttons(ui, r, max);
+                }
                 ui.allocate_rect(r, Sense::hover());
             });
     }
@@ -237,6 +244,9 @@ impl App {
     }
     /// The window has no system frame, so its edges are handled here.
     pub fn resize_edges(&self, ctx: &Context) {
+        if MAC {
+            return;
+        }
         let (max, at, press) = ctx.input(|i| {
             (
                 i.viewport().maximized.unwrap_or(false),

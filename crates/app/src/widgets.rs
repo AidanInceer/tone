@@ -14,6 +14,7 @@ pub enum Act {
 /// Draws keys as key caps. ", " stands between two keys.
 pub fn key_caps(ui: &mut Ui, keys: &str) {
     let p = pal(ui);
+    let keys = crate::system::keys(keys);
     ui.spacing_mut().item_spacing.x = 4.0;
     for k in keys.split(", ") {
         let f = FontId::proportional(11.5);
@@ -31,7 +32,7 @@ pub trait Hint {
 }
 impl Hint for Response {
     fn hint(self, tip: impl AsRef<str>) -> Response {
-        let tip = tip.as_ref();
+        let tip = &*crate::system::keys(tip.as_ref());
         if tip.is_empty() {
             return self;
         }

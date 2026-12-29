@@ -136,9 +136,13 @@ pub fn is_removable(path: &Path) -> bool {
     let kind = unsafe { GetDriveTypeW(&HSTRING::from(format!("{}:\\", d as char))) };
     matches!(kind, 2 | 5)
 }
-#[cfg(not(windows))]
-pub fn is_removable(_: &Path) -> bool {
-    false
+#[cfg(target_os = "macos")]
+pub fn is_removable(path: &Path) -> bool {
+    path.starts_with("/Volumes")
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn is_removable(path: &Path) -> bool {
+    path.starts_with("/media") || path.starts_with("/run/media")
 }
 
 #[cfg(all(test, windows))]

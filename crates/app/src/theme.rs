@@ -58,37 +58,28 @@ pub fn pal(ui: &Ui) -> Palette {
 }
 
 pub fn install(ctx: &egui::Context) {
-    // Segoe UI Variable ships with Windows 11. The built-in font is the fallback.
     let mut f = FontDefinitions::default();
-    let dir = std::path::PathBuf::from(
-        std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()),
-    )
-    .join("Fonts");
-    let mut add = |name: &str, files: &[&str], fam: FontFamily| {
-        if let Some(b) = files.iter().find_map(|n| std::fs::read(dir.join(n)).ok()) {
-            f.font_data
-                .insert(name.into(), FontData::from_owned(b).into());
-            let rest = f
-                .families
-                .get(&FontFamily::Proportional)
-                .cloned()
-                .unwrap_or_default();
-            let v = f.families.entry(fam.clone()).or_default();
-            if v.is_empty() {
-                *v = rest;
+    let rest = f
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    for (name, family) in [
+        ("ui", FontFamily::Proportional),
+        ("bold", FontFamily::Name("bold".into())),
+    ] {
+        let mut list = rest.clone();
+        let own = crate::system::font(name == "bold");
+        if let Some((own, b)) = own.and_then(|o| std::fs::read(&o.file).ok().map(|b| (o, b))) {
+            let mut d = FontData::from_owned(b);
+            if let Some(w) = own.weight {
+                d.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", w)]);
             }
-            v.insert(0, name.into());
+            f.font_data.insert(name.into(), d.into());
+            list.insert(0, name.into());
         }
-    };
-    add("ui", &["segoeui.ttf"], FontFamily::Proportional);
-    add(
-        "bold",
-        &["seguisb.ttf", "segoeuib.ttf"],
-        FontFamily::Name("bold".into()),
-    );
-    f.families
-        .entry(FontFamily::Name("bold".into()))
-        .or_insert_with(|| vec!["Ubuntu-Light".into()]);
+        f.families.insert(family, list);
+    }
     ctx.set_fonts(f);
     for (t, p) in [(Theme::Dark, DARK), (Theme::Light, LIGHT)] {
         ctx.style_mut_of(t, |s| {

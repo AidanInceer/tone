@@ -1,0 +1,108 @@
+# Tests and builds Tone on Windows, macOS and Linux.
+# A tag such as v0.1.0 also makes a draft release with the three downloads.
+name: Build
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: Tone-windows-x64 }
+          - { os: macos-latest, name: Tone-macos }
+          # An older Linux, so that the program also runs on older systems.
+          - { os: ubuntu-22.04, name: Tone-linux-x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux libraries and a software graphics card
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers xvfb libxkbcommon-x11-0 libwayland-dev libxkbcommon-dev
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: ${{ matrix.os }}-${{ hashFiles('Cargo.lock') }}-
+      - name: Test
+        run: cargo test --workspace --locked --no-fail-fast
+      - name: Screenshots of the app
+        env:
+          PHOTO_TOUR: "1"
+        run: |
+          cargo build --release --locked -p photo-app --features shots
+          here=$PWD; if [ "$RUNNER_OS" = Windows ]; then here=$(cygpath -m "$PWD"); fi
+          export PHOTO_LIBRARY="$here/tour/library.db" PHOTO_SAMPLES="$here/tour/photos" PHOTO_SHOTS="$here/tour/shots"
+          mkdir -p tour
+          run=; if [ "$RUNNER_OS" = Linux ]; then run="xvfb-run -a -s '-screen 0 1600x1000x24'"; fi
+          eval "$run ./target/release/photo-app" & p=$!
+          for i in $(seq 180); do kill -0 $p 2>/dev/null || break; sleep 1; done
+          if kill -0 $p 2>/dev/null; then kill $p; echo "The app did not finish"; fi
+          cat tour/shots/log.txt || true
+          test -f tour/shots/5-add.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "shots-${{ matrix.name }}", path: tour/shots, if-no-files-found: ignore }
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+            for t in aarch64 x86_64; do cargo build --release --locked -p photo-app --target $t-apple-darwin; done
+          else
+            cargo build --release --locked -p photo-app
+          fi
+      - name: Package
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)
+          py=python3; command -v python3 > /dev/null || py=python
+          mkdir -p out/Tone
+          $py tools/licences.py out/Tone/LICENCES.txt
+          case $RUNNER_OS in
+            Windows)
+              cp target/release/photo-app.exe out/Tone/Tone.exe
+              (cd out && 7z a -tzip ../${{ matrix.name }}.zip Tone > /dev/null) ;;
+            macOS)
+              lipo -create target/*-apple-darwin/release/photo-app -output out/photo-app
+              sh tools/mac/bundle.sh out/photo-app "$version" out/Tone
+              codesign --verify --deep out/Tone/Tone.app
+              ditto -c -k --keepParent out/Tone ${{ matrix.name }}.zip ;;
+            Linux)
+              strip -o out/Tone/tone target/release/photo-app
+              cp tools/linux/install.sh tools/linux/tone.desktop out/Tone
+              cp design/logo/tone-256.png out/Tone/tone.png
+              chmod +x out/Tone/install.sh
+              tar -C out -czf ${{ matrix.name }}.tar.gz Tone ;;
+          esac
+          ls -l ${{ matrix.name }}.*
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: "${{ matrix.name }}.*", if-no-files-found: error }
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: "Tone-*", merge-multiple: true }
+      - run: gh release create "$GITHUB_REF_NAME" Tone-* --repo "$GITHUB_REPOSITORY" --draft --title "Tone ${GITHUB_REF_NAME#v}" --notes "See the README for how to install."
+        env:
+          GH_TOKEN: ${{ github.token }}

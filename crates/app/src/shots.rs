@@ -869,6 +869,97 @@ fn first() -> Vec<Do> {
         Quit,
     ]
 }
+/// A drawn landscape, so that the screenshots need no photos of a person.
+fn landscape(n: u32) -> image::RgbImage {
+    let (w, h) = if n % 3 == 2 {
+        (1200, 1800)
+    } else {
+        (1800, 1200)
+    };
+    let sky = [
+        [[38.0, 52.0, 110.0], [250.0, 150.0, 90.0]],
+        [[70.0, 130.0, 200.0], [225.0, 235.0, 240.0]],
+        [[60.0, 40.0, 90.0], [240.0, 120.0, 120.0]],
+        [[20.0, 60.0, 90.0], [190.0, 220.0, 200.0]],
+    ][n as usize % 4];
+    let s = n as f32 * 1.7;
+    let sun = (0.25 + 0.17 * (n % 4) as f32, 0.42);
+    image::RgbImage::from_fn(w, h, |x, y| {
+        let (u, v) = (x as f32 / h as f32, y as f32 / h as f32);
+        let k = (v / 0.65).min(1.0);
+        let mut c: [f32; 3] = std::array::from_fn(|i| sky[0][i] * (1.0 - k) + sky[1][i] * k);
+        let d = (u - sun.0 * w as f32 / h as f32).hypot(v - sun.1);
+        let glow = (0.055 / (d + 0.03)).min(1.0).powi(2) * 0.9;
+        c = std::array::from_fn(|i| c[i] + (255.0 - c[i]) * glow);
+        for l in 0..5 {
+            let f = l as f32;
+            let top = 0.52 + 0.09 * f
+                - 0.05 * (u * (2.1 + f) + s + f * 2.0).sin()
+                - 0.022 * (u * (6.3 + 2.0 * f) + s * 2.0).sin()
+                - 0.004 * (u * 43.0 + f * 9.0).sin();
+            if v > top {
+                let far = 1.0 - (f + 1.0) / 5.5;
+                c = std::array::from_fn(|i| {
+                    sky[1][i] * far * 0.8 + [16.0, 34.0, 38.0][i] * (1.0 - far)
+                });
+            }
+        }
+        image::Rgb(c.map(|c| c as u8))
+    })
+}
+/// The main screens on any system, with drawn photos. The checks on GitHub use it.
+fn tour() -> Vec<Do> {
+    use Do::*;
+    vec![
+        Call("import", |a| {
+            let s = PathBuf::from(std::env::var_os("PHOTO_SAMPLES").unwrap());
+            std::fs::create_dir_all(&s).unwrap();
+            for n in 0..11 {
+                landscape(n)
+                    .save(s.join(format!("Hills {:02}.jpg", n + 1)))
+                    .unwrap();
+            }
+            let all = vec![("Hills".into(), photo_catalog::scan(&s))];
+            a.work.import(all, photo_catalog::Placement::InPlace);
+        }),
+        Settle,
+        Wait(40),
+        Call("quiet", |a| a.toast = None),
+        Wait(3),
+        Shot("1-library"),
+        Call("open", |a| a.open(a.list()[0])),
+        Settle,
+        Sharp,
+        Call("edit", |a| {
+            let e = a
+                .edit()
+                .with(Param::Exposure, 0.35)
+                .with(Param::Contrast, 20.0);
+            a.set(e, "Exposure +0.35");
+        }),
+        Settle,
+        Wait(150),
+        Shot("2-edit"),
+        Call("tool", |a| a.tool(Tool::Crop)),
+        Settle,
+        Wait(30),
+        Shot("3-crop"),
+        Call("keys", |a| {
+            a.tool(Tool::Adjust);
+            a.dialog = Some(Dialog::Keys);
+        }),
+        Wait(30),
+        Shot("4-keys"),
+        Call("add", |a| {
+            a.dialog = None;
+            a.library();
+            Dialog::add(a);
+        }),
+        Wait(60),
+        Shot("5-add"),
+        Quit,
+    ]
+}
 /// When the program started.
 pub static BORN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 /// Speed and memory with a copy of a real library (PHOTO_BENCH). The log gets the results.
@@ -1228,6 +1319,8 @@ pub fn run(a: &mut App, ctx: &Context) {
             details()
         } else if std::env::var_os("PHOTO_FLOW").is_some() {
             flow()
+        } else if std::env::var_os("PHOTO_TOUR").is_some() {
+            tour()
         } else if std::env::var_os("PHOTO_FIRST").is_some() {
             first()
         } else {

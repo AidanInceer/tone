@@ -16,6 +16,7 @@ mod panels;
 mod projects;
 #[cfg(feature = "shots")]
 mod shots;
+mod system;
 mod theme;
 mod update;
 mod versions;
@@ -54,8 +55,13 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Tone")
-            // The top bar draws its own window buttons (chrome.rs).
-            .with_decorations(false)
+            // The top bar draws its own window buttons (chrome.rs). A Mac keeps its three round
+            // buttons and its window edges, and Tone draws under them.
+            .with_decorations(system::MAC)
+            .with_fullsize_content_view(true)
+            .with_title_shown(false)
+            .with_titlebar_shown(false)
+            .with_app_id("tone")
             .with_icon(
                 eframe::icon_data::from_png_bytes(include_bytes!("../icon.png"))
                     .expect("the icon is a valid PNG"),

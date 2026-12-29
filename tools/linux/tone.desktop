@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tone
+Comment=Photo library and RAW editor
+Exec=tone
+Icon=tone
+Terminal=false
+Categories=Graphics;Photography;
+StartupWMClass=tone

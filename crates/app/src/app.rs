@@ -250,14 +250,9 @@ pub struct App {
     pub shots: crate::shots::Shots,
 }
 
-/// The folder keeps the app's first name, so that existing libraries stay in place.
 pub fn library_file() -> PathBuf {
-    if let Some(p) = std::env::var_os("PHOTO_LIBRARY") {
-        return p.into();
-    }
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_else(|| ".".into()))
-        .join("PhotoEditor")
-        .join("library.db")
+    std::env::var_os("PHOTO_LIBRARY")
+        .map_or_else(|| crate::system::data().join("library.db"), PathBuf::from)
 }
 /// Tone's own storage for edit files.
 fn edits_folder() -> PathBuf {
@@ -352,6 +347,7 @@ impl App {
         let backup = std::thread::spawn(move || {
             Catalog::open(&from).and_then(|c| c.backup_before(&build, &from).map(|_| ()))
         });
+        photo_ai::also_in(crate::system::data());
         let edits = cat
             .setting("edits.folder")?
             .map_or_else(edits_folder, PathBuf::from);
@@ -553,7 +549,7 @@ impl App {
         self.index.get(&id).map(|i| &self.photos[*i])
     }
     pub fn say(&mut self, m: impl Into<String>) {
-        self.toast = Some((m.into(), Instant::now()));
+        self.toast = Some((crate::system::keys(&m.into()), Instant::now()));
         self.toast_folder = None;
         self.ctx
             .request_repaint_after(std::time::Duration::from_secs(4));
@@ -1161,7 +1157,7 @@ impl App {
             self.say("Select two photos to compare");
         }
     }
-    /// Switches between light and dark. If the result is what Windows uses, the app follows Windows again.
+    /// Switches between light and dark. If the result is what Windows uses, the app follows the system again.
     pub fn toggle_theme(&mut self) {
         let next = if self.ctx.theme() == Theme::Dark {
             Theme::Light
@@ -1538,7 +1534,7 @@ impl App {
                 continue;
             }
             match k {
-                Key::Delete if !ed && !self.sel.is_empty() => {
+                Key::Delete | Key::Backspace if !ed && !self.sel.is_empty() => {
                     self.dialog = Some(Dialog::Remove(self.targets()));
                 }
                 Key::Y if ed => self.compare(if m.alt {

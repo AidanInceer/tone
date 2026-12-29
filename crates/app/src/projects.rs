@@ -364,7 +364,7 @@ impl App {
                 self.check_links(true);
             }
             Some(Act::Show(f)) => {
-                if let Err(e) = std::process::Command::new("explorer.exe").arg(&f).spawn() {
+                if let Err(e) = crate::system::open_folder(&f) {
                     self.say(format!("Cannot open the folder: {e}"));
                 }
             }
@@ -653,7 +653,7 @@ fn project_menu(ui: &mut Ui, n: usize, of: usize, e: &Entry, act: &mut Option<Ac
     ui.separator();
     if let Some(f) = &e.link {
         hit(ui, true, "Check for new photos", Act::Check);
-        hit(ui, true, "Show in Explorer", Act::Show(f.clone()));
+        hit(ui, true, crate::system::SHOW_FOLDER, Act::Show(f.clone()));
         hit(ui, true, "Unlink folder", Act::Unlink(f.clone()));
         ui.separator();
     }
