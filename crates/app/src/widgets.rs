@@ -318,13 +318,13 @@ pub fn boxed(ui: &mut Ui) {
 }
 pub fn sub_head(ui: &mut Ui, text: &str) {
     let p = pal(ui);
-    ui.add_space(9.0);
+    ui.add_space(11.0);
     let r = ui.available_rect_before_wrap();
     ui.painter()
         .hline(r.x_range(), r.top(), Stroke::new(LINE, p.line));
-    ui.add_space(9.0);
-    ui.label(RichText::new(text).font(bold(11.5)).color(p.dim));
-    ui.add_space(3.0);
+    ui.add_space(11.0);
+    ui.label(RichText::new(text).font(bold(12.0)).color(p.ink));
+    ui.add_space(2.0);
 }
 /// One choice from a few. The mark slides to the new choice.
 pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, cur: &mut T, items: &[(T, &str)]) -> bool {
@@ -588,7 +588,7 @@ pub fn slider(ui: &mut Ui, row: Row, v: &mut f32) -> Act {
             Align2::LEFT_CENTER,
             row.label,
             FontId::proportional(12.5),
-            p.ink,
+            p.dim.lerp_to_gamma(p.ink, 0.55),
         );
         if l.double_clicked() {
             *v = row.default;
@@ -643,14 +643,19 @@ pub fn slider(ui: &mut Ui, row: Row, v: &mut f32) -> Act {
     let pt = ui.painter();
     let (h, thick) = (1.5, 3.0);
     if row.track.is_empty() {
-        let b = Rect::from_x_y_ranges(bar.x_range(), y - h..=y + h);
-        pt.rect_filled(b, h, p.track);
-        let zero = x(0f32.clamp(row.min, row.max));
         let c = x(*v);
-        if (zero - c).abs() > 0.5 {
-            let b = Rect::from_x_y_ranges(zero.min(c)..=zero.max(c), y - h..=y + h);
-            pt.rect_filled(b, h, p.ink);
-        }
+        // The line stops at the knob, so that it does not show through a quiet one.
+        let part = |a: f32, b: f32, colour: Color32| {
+            for (a, b) in [(a, b.min(c - 5.0)), (a.max(c + 5.0), b)] {
+                if b - a > 0.5 {
+                    let r = Rect::from_x_y_ranges(a..=b, y - h..=y + h);
+                    pt.rect_filled(r, h, colour);
+                }
+            }
+        };
+        part(bar.left(), bar.right(), p.track);
+        let zero = x(0f32.clamp(row.min, row.max));
+        part(zero.min(c), zero.max(c), p.ink);
     } else {
         // A gradient with round ends.
         let col = |c: Color32| if en { c } else { p.track };
@@ -764,17 +769,22 @@ pub fn wheel(ui: &mut Ui, hue: &mut f32, sat: &mut f32, size: f32) -> Act {
     if s.drag_stopped() {
         act = Act::Done;
     }
-    let p = pal(ui);
     let q = ui.painter();
     let mut m = Mesh::default();
     m.colored_vertex(c, Color32::from_gray(140));
-    let n = 96;
-    for (ring, k) in [(0u32, 0.55), (1, 1.0)] {
+    let n = 128;
+    // The last ring is clear and one screen pixel wide, so that the edge is smooth.
+    let soft = 1.0 + 1.0 / (ui.ctx().pixels_per_point() * rad);
+    for (ring, k) in [(0u32, 0.55), (1, 1.0), (2, soft)] {
         for i in 0..=n {
             let a = i as f32 / n as f32 * std::f32::consts::TAU;
             m.colored_vertex(
                 c + vec2(a.cos(), a.sin()) * rad * k,
-                hsl(a.to_degrees(), 0.5 * k, 0.55),
+                if ring == 2 {
+                    Color32::TRANSPARENT
+                } else {
+                    hsl(a.to_degrees(), 0.5 * k, 0.55)
+                },
             );
             if i > 0 {
                 let (o, w) = (1 + ring * (n + 1) + i, n + 1);
@@ -788,9 +798,6 @@ pub fn wheel(ui: &mut Ui, hue: &mut f32, sat: &mut f32, size: f32) -> Act {
         }
     }
     q.add(m);
-    // A wide ring in the tray colour gives the wheel a smooth edge.
-    q.circle_stroke(c, rad + 0.5, Stroke::new(2.5, p.head));
-    q.circle_stroke(c, rad + 1.0, Stroke::new(LINE, p.line));
     let a = hue.to_radians();
     let k = c + vec2(a.cos(), a.sin()) * rad * *sat / 100.0;
     q.circle_filled(k + vec2(0.0, 0.8), 7.6, Color32::from_black_alpha(60));

@@ -342,8 +342,8 @@ impl App {
                     act = Some(Act::Fold(name.clone()));
                 }
             }
-            Popup::menu(&m).show(|ui| project_menu(ui, n, list.len(), e, &mut act));
-            s.context_menu(|ui| project_menu(ui, n, list.len(), e, &mut act));
+            Popup::menu(&m).show(|ui| project_menu(ui, n, list.len(), e, true, &mut act));
+            s.context_menu(|ui| project_menu(ui, n, list.len(), e, true, &mut act));
             if s.clicked() {
                 act = Some(Act::Open(name.clone()));
             }
@@ -551,7 +551,7 @@ impl App {
                     );
                     icon(ui.painter(), q, Icon::Link, p.dim);
                 }
-                s.context_menu(|ui| project_menu(ui, n, list.len(), e, &mut act));
+                s.context_menu(|ui| project_menu(ui, n, list.len(), e, true, &mut act));
                 if s.clicked() && !gliding {
                     act = Some(Act::Open(name.clone()));
                 }
@@ -572,9 +572,9 @@ impl App {
         };
         let e = self.projects[n].clone();
         let mut act = None;
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-        let s = crate::bar::tool(ui, r, Icon::More, false, true, "Project options");
-        Popup::menu(&s).show(|ui| project_menu(ui, n, self.projects.len(), &e, &mut act));
+        let s = crate::bar::square(ui, Icon::More, "Project options");
+        // The button next to it already adds photos.
+        Popup::menu(&s).show(|ui| project_menu(ui, n, self.projects.len(), &e, false, &mut act));
         self.project_act(act);
     }
     /// Draws a photo so that it fills a box.
@@ -700,7 +700,7 @@ impl App {
         }
     }
 }
-fn project_menu(ui: &mut Ui, n: usize, of: usize, e: &Entry, act: &mut Option<Act>) {
+fn project_menu(ui: &mut Ui, n: usize, of: usize, e: &Entry, add: bool, act: &mut Option<Act>) {
     ui.set_min_width(190.0);
     let mut hit = |ui: &mut Ui, on: bool, t: &str, a: Act| {
         if ui.add_enabled(on, Button::new(t)).clicked() {
@@ -709,7 +709,9 @@ fn project_menu(ui: &mut Ui, n: usize, of: usize, e: &Entry, act: &mut Option<Ac
         }
     };
     let name = &e.look.name;
-    hit(ui, true, "Add photos", Act::Add(name.clone()));
+    if add {
+        hit(ui, true, "Add photos", Act::Add(name.clone()));
+    }
     hit(ui, true, "Edit name and icon", Act::Edit(name.clone()));
     hit(ui, n > 0, "Move up", Act::Place(n, n.saturating_sub(1)));
     hit(ui, n + 1 < of, "Move down", Act::Place(n, n + 1));

@@ -69,6 +69,17 @@ impl Edit<'_> {
             )
         });
     }
+    /// An amount, and the sliders that only shape it. These are quiet while the amount is 0.
+    pub fn amount(&mut self, ui: &mut Ui, main: Param, rest: &[Param], group: &str) {
+        self.row(ui, main, group, &[]);
+        let idle = self.e.get(main) == 0.0;
+        ui.scope(|ui| {
+            if idle {
+                ui.multiply_opacity(0.45);
+            }
+            self.rows(ui, rest, group);
+        });
+    }
     pub fn rows(&mut self, ui: &mut Ui, ps: &[Param], group: &str) {
         for p in ps {
             self.row(ui, *p, group, &[]);
@@ -186,13 +197,8 @@ fn part_head(
         ink,
     );
     let at = pos2(r.left(), r.center().y + 1.0);
-    ui.painter().text(
-        at,
-        Align2::LEFT_CENTER,
-        title,
-        bold(12.0),
-        if open { p.ink } else { ink },
-    );
+    ui.painter()
+        .text(at, Align2::LEFT_CENTER, title, bold(12.0), p.ink);
     let clear = changed && head_button(ui, r, 24.0, "Reset", "");
     let set = auto.is_some_and(|tip| head_button(ui, r, 68.0, "Auto", tip));
     (s.clicked() && !clear && !set, clear, set)
@@ -266,6 +272,7 @@ impl App {
         let mut name = None;
         let mut open = !self.ui.closed.contains("Presets");
         let (mut hit, mut gone, mut over) = (None, None, None);
+        let mut hide = false;
         let presets = &self.presets;
         tray(
             ui,
@@ -273,9 +280,11 @@ impl App {
             &mut open,
             false,
             |ui, r| {
-                if head_button(ui, r, 12.0, "Save current", "Save these edits as a preset") {
+                if head_button(ui, r, 38.0, "Save current", "Save these edits as a preset") {
                     name = Some(NameFor::Preset)
                 }
+                let tip = "Hide the left panel. Tab changes both.";
+                hide = head_icon(ui, r, 9.0, Icon::PanelLeft, tip, false);
             },
             |ui| {
                 for (i, (n, _)) in presets.iter().enumerate() {
@@ -298,6 +307,9 @@ impl App {
             },
         );
         self.set_open("Presets", open);
+        if hide {
+            self.toggle_left();
+        }
         // The photo shows a preset while the mouse is over its name.
         self.preview = over.filter(|_| hit.is_none()).map(|i| {
             let from = self.presets[i].1.clone();
@@ -444,14 +456,21 @@ impl App {
                 let g = ui
                     .painter()
                     .layout(t.clone(), FontId::proportional(11.0), p.ink, 90.0);
-                let b = Rect::from_min_size(
-                    pos2(right - g.size().x - 10.0, q.center().y - 8.5),
-                    vec2(g.size().x + 10.0, 17.0),
-                );
-                ui.painter()
-                    .rect_stroke(b, 3.0, Stroke::new(1.0, p.track), StrokeKind::Inside);
-                ui.painter_at(b).galley(b.min + vec2(5.0, 1.0), g, p.ink);
-                right = b.left() - 4.0;
+                let step =
+                    ui.painter()
+                        .layout_no_wrap(c.label.clone(), FontId::proportional(12.5), p.ink);
+                let room = right - g.size().x - 14.0 - (x(max) + 14.0);
+                // The name of the step matters more. Versions are also in the list below.
+                if c.name.is_some() || step.size().x <= room {
+                    let b = Rect::from_min_size(
+                        pos2(right - g.size().x - 10.0, q.center().y - 8.5),
+                        vec2(g.size().x + 10.0, 17.0),
+                    );
+                    ui.painter()
+                        .rect_stroke(b, 3.0, Stroke::new(1.0, p.track), StrokeKind::Inside);
+                    ui.painter_at(b).galley(b.min + vec2(5.0, 1.0), g, p.ink);
+                    right = b.left() - 4.0;
+                }
             }
             let left = x(max) + 14.0;
             let ink = if path[i] { p.ink } else { p.dim };
@@ -1196,12 +1215,11 @@ impl App {
                 } else {
                     ui.label(RichText::new("For RAW photos only").weak().size(11.5));
                 }
-                ui.add_space(6.0);
                 sub_head(ui, "Sharpening");
-                d.rows(
+                d.amount(
                     ui,
+                    Param::Sharpen,
                     &[
-                        Param::Sharpen,
                         Param::SharpenRadius,
                         Param::SharpenDetail,
                         Param::SharpenMask,
@@ -1209,19 +1227,17 @@ impl App {
                     "Sharpening",
                 );
                 sub_head(ui, "Luminance noise");
-                d.rows(
+                d.amount(
                     ui,
-                    &[Param::Noise, Param::NoiseDetail, Param::NoiseContrast],
+                    Param::Noise,
+                    &[Param::NoiseDetail, Param::NoiseContrast],
                     "Noise",
                 );
                 sub_head(ui, "Colour noise");
-                d.rows(
+                d.amount(
                     ui,
-                    &[
-                        Param::ColourNoise,
-                        Param::ColourNoiseDetail,
-                        Param::ColourNoiseSmooth,
-                    ],
+                    Param::ColourNoise,
+                    &[Param::ColourNoiseDetail, Param::ColourNoiseSmooth],
                     "Colour noise",
                 );
             }
@@ -1268,10 +1284,10 @@ impl App {
                         }
                     }
                 });
-                d.rows(
+                d.amount(
                     ui,
+                    Param::Vignette,
                     &[
-                        Param::Vignette,
                         Param::VignetteMid,
                         Param::VignetteRound,
                         Param::VignetteFeather,
@@ -1280,9 +1296,10 @@ impl App {
                     "Vignette",
                 );
                 sub_head(ui, "Grain");
-                d.rows(
+                d.amount(
                     ui,
-                    &[Param::Grain, Param::GrainSize, Param::GrainRough],
+                    Param::Grain,
+                    &[Param::GrainSize, Param::GrainRough],
                     "Grain",
                 );
             }
@@ -1327,7 +1344,7 @@ impl App {
             label: String::new(),
         };
         let mut later: Option<fn(&mut Self)> = None;
-        self.basic(ui, &mut d, &mut later);
+        // The profile is the base of all other edits, so it comes first.
         for s in Section::ALL
             .into_iter()
             .filter(|s| !s.per_photo() && !BASIC.contains(s))
@@ -1335,6 +1352,9 @@ impl App {
             self.section(ui, s.label(), Some((s, &mut d)), |a, ui, d| {
                 a.section_body(ui, s, d.unwrap(), &mut later);
             });
+            if s == Section::Profile {
+                self.basic(ui, &mut d, &mut later);
+            }
         }
         let (act, label) = (d.act, d.label);
         self.apply(act, state, label);
@@ -2124,8 +2144,8 @@ fn combo(ui: &mut Ui, l: &str, now: &str, body: impl FnOnce(&mut Ui)) {
     });
 }
 fn sub(ui: &mut Ui, t: &str) {
-    ui.label(RichText::new(t).font(bold(11.5)).weak());
-    ui.add_space(3.0);
+    ui.label(RichText::new(t).font(bold(12.0)));
+    ui.add_space(2.0);
 }
 /// A text button on the right of a tray header, `x` points from the edge.
 pub fn head_button(ui: &Ui, r: Rect, x: f32, text: &str, tip: &str) -> bool {

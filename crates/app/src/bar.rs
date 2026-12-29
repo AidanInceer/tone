@@ -3,7 +3,7 @@ use crate::{
     app::*,
     dialogs::Dialog,
     marks::{LABELS, star},
-    theme::{Icon, LINE, bold, faint, icon, pal},
+    theme::{Icon, LINE, ROUND, bold, faint, icon, pal},
     widgets::*,
 };
 use eframe::egui::*;
@@ -37,6 +37,56 @@ pub fn tool(ui: &Ui, r: Rect, i: Icon, on: bool, enabled: bool, tip: &str) -> Re
         ink,
     );
     s.hint(tip)
+}
+/// A ring with all colours: the sign for colour labels. With a label, it is a dot in that colour.
+pub fn wheel(q: &Painter, c: Pos2, label: u8, strength: f32) {
+    if label > 0 {
+        q.circle_filled(c, 6.5, LABELS[label as usize - 1].1);
+        return;
+    }
+    // Red, yellow, green, blue and purple, and smooth steps between them.
+    // The clear rings inside and outside are one screen pixel wide, for smooth edges.
+    let px = 1.0 / q.ctx().pixels_per_point();
+    let (n, inner, outer) = (60u32, 3.4, 7.2);
+    let rings = [
+        (inner - px, false),
+        (inner, true),
+        (outer - px, true),
+        (outer, false),
+    ];
+    let mut m = Mesh::default();
+    for i in 0..=n {
+        let part = i as f32 / n as f32;
+        let a = (part - 0.25) * std::f32::consts::TAU;
+        let t = part * LABELS.len() as f32;
+        let at = |k: usize| LABELS[k % LABELS.len()].1;
+        let colour = at(t as usize).lerp_to_gamma(at(t as usize + 1), t.fract());
+        for (r, solid) in rings {
+            let c2 = if solid {
+                colour.gamma_multiply(strength)
+            } else {
+                Color32::TRANSPARENT
+            };
+            m.colored_vertex(c + r * vec2(a.cos(), a.sin()), c2);
+        }
+        if i > 0 {
+            for k in 0..3 {
+                let (new, old) = (i * 4 + k, i * 4 + k - 4);
+                m.add_triangle(old, old + 1, new);
+                m.add_triangle(new, old + 1, new + 1);
+            }
+        }
+    }
+    q.add(m);
+}
+/// A button of the same height as the filter, with the same edge. For one icon.
+pub fn square(ui: &mut Ui, i: Icon, tip: &str) -> Response {
+    let p = pal(ui);
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+    let line = Stroke::new(LINE, p.line);
+    ui.painter()
+        .rect(r, ROUND, p.raise, line, StrokeKind::Inside);
+    tool(ui, r, i, false, true, tip)
 }
 /// The rounded ground behind a group of controls.
 fn pill(ui: &Ui, r: Rect) {
@@ -256,8 +306,9 @@ impl App {
         // Stars, label and flags.
         let a = Rect::from_min_size(pos2(from.x, from.y - 15.0), vec2(214.0, 30.0));
         pill(ui, a);
+        // Stars that can be used must look different from stars that wait for a photo.
         let empty = if on {
-            p.track
+            p.dim.gamma_multiply(0.62)
         } else {
             p.track.gamma_multiply(0.7)
         };
@@ -298,13 +349,7 @@ impl App {
         let b = row.next(H, 3.0);
         let s = tool(ui, b, Icon::None, false, on, "Colour label (6, 7, 8, 9)");
         let at = b.center();
-        if label > 0 {
-            ui.painter()
-                .circle_filled(at, 6.5, LABELS[label as usize - 1].1);
-        } else {
-            let line = Stroke::new(1.5, if on { p.ink } else { faint(ui) });
-            ui.painter().circle_stroke(at, 5.8, line);
-        }
+        wheel(ui.painter(), at, label, if on { 1.0 } else { 0.35 });
         Popup::menu(&s).show(|ui| {
             if let Some(n) = label_list(ui, label, "No label") {
                 self.set_label(n);
@@ -357,7 +402,7 @@ impl App {
         row.x += 2.0;
         let small = if words { H + 4.0 } else { H - 4.0 };
         let tip = "Choose what to paste (Ctrl+Shift+V)";
-        if tool(ui, row.next(small, 1.0), Icon::Gear, false, ready, tip).clicked() {
+        if tool(ui, row.next(small, 1.0), Icon::PasteSome, false, ready, tip).clicked() {
             Dialog::paste(self);
         }
         let s = tool(ui, row.next(small, 0.0), Icon::More, false, on, "More");
@@ -525,12 +570,7 @@ fn word(ui: &Ui, r: Rect, i: Icon, t: &str, words: bool, on: bool, tip: &str) ->
             c,
         );
     }
-    let tip = if words {
-        tip.to_string()
-    } else {
-        format!("{t} ({tip})")
-    };
-    s.hint(tip).clicked()
+    s.hint(format!("{t} ({tip})")).clicked()
 }
 /// The colour labels as a menu. Returns the choice, with 0 for the first line.
 pub fn label_list(ui: &mut Ui, now: u8, none: &str) -> Option<u8> {
@@ -567,6 +607,12 @@ pub fn label_list(ui: &mut Ui, now: u8, none: &str) -> Option<u8> {
             f,
             p.ink,
         );
+        if (1..5).contains(&n) {
+            let f = FontId::proportional(11.5);
+            let at = pos2(r.right() - 10.0, at.y);
+            let key = (n + 5).to_string();
+            ui.painter().text(at, Align2::RIGHT_CENTER, key, f, p.dim);
+        }
         if s.clicked() {
             hit = Some(n);
             ui.close();

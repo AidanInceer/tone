@@ -556,6 +556,31 @@ fn script() -> Vec<Do> {
         }),
         Settle,
         Shot("17-edit-light"),
+        Call("detail", |a| {
+            a.ui.closed.insert("Basic");
+            a.ui.open = [Section::Detail, Section::Effects].into();
+            let e = a
+                .edit()
+                .with(Param::Sharpen, 60.0)
+                .with(Param::Vignette, -30.0);
+            a.set(e, "Sharpening 60");
+        }),
+        Settle,
+        Wait(40),
+        Shot("17a-detail-light"),
+        Call("dark", |a| a.ctx.set_theme(Theme::Dark)),
+        Wait(40),
+        Shot("17b-detail-dark"),
+        Call("grading", |a| {
+            a.ui.open = [Section::ColourGrading, Section::Profile].into()
+        }),
+        Wait(40),
+        Shot("17c-grading-dark"),
+        Call("back", |a| {
+            a.ctx.set_theme(Theme::Light);
+            a.ui.closed.remove("Basic");
+        }),
+        Wait(20),
         Key(egui::Key::W, no),
         Settle,
         Shot("18-crop-light"),
@@ -1035,6 +1060,17 @@ fn lists() -> Vec<Do> {
         Wait(60),
         Shot("e-menu"),
         Click(at(440.0, 262.0)),
+        Wait(5),
+        // The menu of the project, and the list of labels.
+        Click(at(1467.0, 80.0)),
+        Wait(60),
+        Shot("g-project-menu"),
+        Key(egui::Key::Escape, Modifiers::NONE),
+        Wait(10),
+        Call("frame again", |a| {
+            let l = a.list();
+            a.sel = l[..2].iter().copied().collect();
+        }),
         Wait(10),
         Call("picked", |a| {
             let n = a.photos.iter().filter(|p| p.flag > 0).count();

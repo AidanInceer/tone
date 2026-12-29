@@ -930,6 +930,7 @@ impl App {
                             ("Stacked, split", "Alt+Y, Shift+Y"),
                             ("Library, edit", "G, Enter"),
                             ("Next, previous", "Right, Left"),
+                            ("Scroll fast", "middle button"),
                         ],
                     ),
                     (
@@ -942,6 +943,7 @@ impl App {
                             ("Paste edits", "Ctrl+V"),
                             ("Choose what to paste", "Ctrl+Shift+V"),
                             ("Select all", "Ctrl+A"),
+                            ("Select many", "drag a frame"),
                             ("Remove from the library", "Del"),
                             ("Reset all edits", "Ctrl+Shift+R"),
                         ],

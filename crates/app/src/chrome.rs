@@ -4,7 +4,7 @@ use crate::{
     dialogs::Dialog,
     library::frame,
     system::MAC,
-    theme::{Icon, LINE, ROUND, bold, icon, logo, pal},
+    theme::{Icon, ROUND, bold, icon, logo, pal},
     widgets::*,
 };
 use eframe::egui::*;
@@ -50,8 +50,11 @@ impl App {
                                 ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
                             logo(ui.painter(), mark, p.ink);
                             ui.add_space(4.0);
-                            self.panel_button(ui, true);
-                            ui.add_space(4.0);
+                            // An open panel has this button itself.
+                            if !self.left {
+                                self.panel_button(ui, true);
+                                ui.add_space(4.0);
+                            }
                             let mut mode = self.mode;
                             if segments_sized(
                                 ui,
@@ -93,19 +96,6 @@ impl App {
                                 self.panel_button(ui, false);
                                 ui.add_space(4.0);
                             }
-                            if ui
-                                .add(
-                                    Button::new("Export")
-                                        .fill(p.raise)
-                                        .stroke(Stroke::new(LINE, p.line))
-                                        .min_size(vec2(70.0, 28.0)),
-                                )
-                                .hint("Export (Ctrl+E)")
-                                .clicked()
-                            {
-                                Dialog::export(self);
-                            }
-                            ui.add_space(8.0);
                             let tip = "Settings (Ctrl+,)";
                             if icon_button(ui, Icon::Gear, "", false, tip).clicked() {
                                 self.dialog = Some(Dialog::Settings);
@@ -282,7 +272,7 @@ impl App {
         }
     }
     /// The button in the top bar that opens or closes a side panel.
-    fn panel_button(&mut self, ui: &mut Ui, left: bool) {
+    pub fn panel_button(&mut self, ui: &mut Ui, left: bool) {
         let open = if left { self.left } else { self.right };
         let (i, side) = if left {
             (Icon::PanelLeft, "left")
@@ -352,6 +342,10 @@ impl App {
             let r = self.cat.set_setting("widths", &v);
             self.check(r);
         }
+    }
+    pub fn toggle_left(&mut self) {
+        self.left ^= true;
+        self.keep_panels();
     }
     pub fn toggle_panels(&mut self) {
         let show = !(self.left || self.right);

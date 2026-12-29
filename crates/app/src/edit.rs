@@ -271,13 +271,12 @@ impl App {
                 ui.ctx().request_repaint_after(next);
                 if since < wait { "" } else { "Opening" }.into()
             });
-            ui.painter().text(
-                r.center(),
-                Align2::CENTER_CENTER,
-                m,
-                FontId::proportional(13.0),
-                pal(ui).dim,
-            );
+            let f = FontId::proportional(13.0);
+            let mut job = text::LayoutJob::simple(m, f, pal(ui).dim, r.width() * 0.8);
+            job.halign = Align::Center;
+            let g = ui.painter().layout_job(job);
+            let at = r.center() - vec2(0.0, g.size().y / 2.0);
+            ui.painter().galley(at, g, pal(ui).dim);
             return None;
         };
         let ppp = ui.ctx().pixels_per_point();

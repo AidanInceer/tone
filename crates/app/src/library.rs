@@ -1,7 +1,7 @@
 //! The library: sidebar, photo grid and action bar.
 use crate::{
     app::*,
-    bar::{label_list, tool},
+    bar::{label_list, square, wheel},
     dialogs::Dialog,
     layout,
     marks::{LABELS, star},
@@ -102,20 +102,27 @@ impl App {
     }
     fn sidebar(&mut self, ui: &mut Ui) {
         ui.spacing_mut().item_spacing.y = 0.0;
-        if button_grid(
-            ui,
-            1,
-            &[(
-                Icon::Import,
-                "Add photos",
-                false,
-                "Add photos, or drop files on the window (Ctrl+I)",
-            )],
-        )
-        .is_some()
-        {
-            Dialog::add(self);
-        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let w = ui.available_width() - 34.0;
+            let add = ui.allocate_ui(vec2(w, 30.0), |ui| {
+                ui.set_width(w);
+                let tip = "Add photos, or drop files on the window (Ctrl+I)";
+                button_grid(ui, 1, &[(Icon::Import, "Add photos", false, tip)]).is_some()
+            });
+            if add.inner {
+                Dialog::add(self);
+            }
+            if square(
+                ui,
+                Icon::PanelLeft,
+                "Hide the left panel. Tab changes both.",
+            )
+            .clicked()
+            {
+                self.toggle_left();
+            }
+        });
         ui.add_space(8.0);
         let count =
             |f: &dyn Fn(&photo_catalog::Photo) -> bool| self.photos.iter().filter(|x| f(x)).count();
@@ -145,6 +152,126 @@ impl App {
         );
         self.set_open("Library", open);
         self.projects_tray(ui);
+    }
+    /// The name of what is shown on the left, the filter in the middle and the buttons on the right.
+    fn title_row(&mut self, ui: &mut Ui, title: &str, folders: bool) {
+        let p = pal(ui);
+        let size = vec2(ui.available_width() - 12.0, 32.0);
+        let (all, _) = ui.allocate_exact_size(size, Sense::hover());
+        let part = |a: f32, b: f32| Rect::from_x_y_ranges(a..=b.max(a), all.y_range());
+        // The buttons come first, because the rest gets the room that they leave.
+        let right = Layout::right_to_left(Align::Center);
+        let ui_right = UiBuilder::new().max_rect(all).layout(right);
+        let right = ui.scope_builder(ui_right, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if let Source::Project(t) = self.source.clone() {
+                self.project_options(ui, &t);
+            }
+            if self.source == Source::Rejected {
+                let ids = self.list();
+                let tip = "Takes these photos out of the library. The files stay on disk.";
+                if line_button(ui, "Remove all").hint(tip).clicked() && !ids.is_empty() {
+                    self.dialog = Some(Dialog::Remove(ids));
+                }
+            }
+            // When the left panel is open, it has this button already.
+            if (folders || !self.left)
+                && solid_button(ui, "Add photos", true)
+                    .hint("Add photos (Ctrl+I)")
+                    .clicked()
+            {
+                Dialog::add(self);
+            }
+            if folders {
+                let tip = "Show a folder as a project. Its files stay where they are.";
+                if line_button(ui, "Link folder").hint(tip).clicked() {
+                    Dialog::link(self);
+                }
+                if line_button(ui, "New project").clicked() {
+                    self.ask_new_project();
+                }
+            }
+            ui.min_rect().left()
+        });
+        let end = right.inner - 14.0;
+        // The filter sits in the middle of the row, or as near to it as the buttons allow.
+        let mut room = end;
+        if !folders {
+            let wide = all.width() > 760.0;
+            let w = if wide { 340.0 } else { 290.0 } + 34.0;
+            let x = (all.center().x - w / 2.0)
+                .min(end - w)
+                .max(all.left() + 90.0);
+            room = x - 14.0;
+            let middle = Layout::left_to_right(Align::Center);
+            let area = UiBuilder::new().max_rect(part(x, x + w)).layout(middle);
+            ui.scope_builder(area, |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let items = [
+                    (Filter::All, "All"),
+                    (Filter::Picks, "Picks"),
+                    (Filter::Stars, "3+ stars"),
+                    (Filter::Raw, "RAW"),
+                    (Filter::Unedited, "Not edited"),
+                ];
+                segments_sized(ui, &mut self.filter, &items, w - 34.0);
+                let on = self.label_filter;
+                let s = square(ui, Icon::None, "Show one colour label");
+                wheel(ui.painter(), s.rect.center(), on, 1.0);
+                if on > 0 {
+                    let ring = Stroke::new(1.5, p.ink);
+                    ui.painter()
+                        .rect_stroke(s.rect, ROUND, ring, StrokeKind::Inside);
+                }
+                Popup::menu(&s).show(|ui| {
+                    if let Some(n) = label_list(ui, on, "All labels") {
+                        self.label_filter = n;
+                    }
+                });
+            });
+        }
+        let mut left = all.left();
+        if self.view == View::Folders && !folders {
+            let area = UiBuilder::new().max_rect(part(left, left + 32.0));
+            let tip = "Back to all projects";
+            let area = area.layout(Layout::left_to_right(Align::Center));
+            let back = ui.scope_builder(area, |ui| {
+                icon_button(ui, Icon::ChevronLeft, "", false, tip).clicked()
+            });
+            if back.inner {
+                self.source = Source::All;
+                self.sel.clear();
+            }
+            left += 34.0;
+        }
+        let y = all.center().y;
+        // A long name gets a smaller size before it is cut.
+        let full = |z: f32| {
+            let g = ui.painter().layout_no_wrap(title.into(), bold(z), p.ink);
+            g.size().x
+        };
+        let z = [24.0, 20.0, 17.0]
+            .into_iter()
+            .find(|z| full(*z) <= room - left)
+            .unwrap_or(17.0);
+        let w = line(ui, pos2(left, y), title, bold(z), p.ink, room - left);
+        if full(z) > room - left {
+            let r = Rect::from_min_max(pos2(left, all.top()), pos2(left + w, all.bottom()));
+            ui.interact(r, ui.scope_id().with("title"), Sense::hover())
+                .hint(title);
+        }
+        let sub = match (folders, self.projects.len(), self.sel.len()) {
+            (true, 1, _) => "1 project".into(),
+            (true, n, _) => format!("{n} projects"),
+            (_, _, 0) => plural(self.list().len()),
+            (_, _, n) => format!("{n} selected"),
+        };
+        let x = left + w + 14.0;
+        // Half a word says nothing.
+        if room - x > 66.0 {
+            let f = FontId::proportional(12.5);
+            line(ui, pos2(x, y + 3.0), &sub, f, p.dim, room - x);
+        }
     }
     fn no_photos(&mut self, ui: &mut Ui) {
         let p = pal(ui);
@@ -201,129 +328,7 @@ impl App {
                     Source::Project(t) => t.clone(),
                     Source::Day(t, d) => format!("{t}, {}", day_title(d)),
                 };
-                ui.horizontal(|ui| {
-                    ui.set_height(32.0);
-                    if self.view == View::Folders && !folders {
-                        let tip = "Back to all projects";
-                        if icon_button(ui, Icon::ChevronLeft, "", false, tip).clicked() {
-                            self.source = Source::All;
-                            self.sel.clear();
-                        }
-                    }
-                    let (r, _) = ui.allocate_exact_size(vec2(0.0, 32.0), Sense::hover());
-                    // Inside a project, and when the left panel is closed, the title row has its own buttons.
-                    let inside = matches!(self.source, Source::Project(_));
-                    let wide = ui.available_width() > 860.0;
-                    let own = match (folders, inside, self.left) {
-                        (true, ..) => 350.0,
-                        (_, true, _) => {
-                            if wide {
-                                166.0
-                            } else {
-                                122.0
-                            }
-                        }
-                        (_, _, false) => {
-                            if wide {
-                                128.0
-                            } else {
-                                84.0
-                            }
-                        }
-                        _ => 0.0,
-                    };
-                    let more = if self.source == Source::Rejected {
-                        100.0
-                    } else {
-                        0.0
-                    };
-                    let filters = own + more + if folders { 0.0 } else { 400.0 };
-                    let room = ui.available_width() - filters - 18.0;
-                    let w = line(ui, r.left_center(), &title, bold(24.0), p.ink, room);
-                    let count = if folders {
-                        self.projects.len()
-                    } else {
-                        self.sel.len()
-                    };
-                    let sub = match (folders, count) {
-                        (true, 1) => "1 project".into(),
-                        (true, n) => format!("{n} projects"),
-                        (_, 0) => String::new(),
-                        (_, n) => format!("{n} selected"),
-                    };
-                    let at = r.left_center() + vec2(w + 14.0, 3.0);
-                    line(
-                        ui,
-                        at,
-                        &sub,
-                        FontId::proportional(12.5),
-                        p.dim,
-                        room - w - 14.0,
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(12.0);
-                        if let Source::Project(t) = self.source.clone() {
-                            self.project_options(ui, &t);
-                        }
-                        if self.source == Source::Rejected {
-                            let ids = self.list();
-                            let b = line_button(ui, "Remove all");
-                            let tip =
-                                "Takes these photos out of the library. The files stay on disk.";
-                            if b.hint(tip).clicked() && !ids.is_empty() {
-                                self.dialog = Some(Dialog::Remove(ids));
-                            }
-                            ui.add_space(6.0);
-                        }
-                        if own > 0.0 {
-                            let b = if wide || folders { "Add photos" } else { "+" };
-                            if solid_button(ui, b, true)
-                                .hint("Add photos (Ctrl+I)")
-                                .clicked()
-                            {
-                                Dialog::add(self);
-                            }
-                        }
-                        if folders {
-                            ui.add_space(2.0);
-                            let tip = "Show a folder as a project. Its files stay where they are.";
-                            if line_button(ui, "Link folder").hint(tip).clicked() {
-                                Dialog::link(self);
-                            }
-                            if line_button(ui, "New project").clicked() {
-                                self.ask_new_project();
-                            }
-                            return;
-                        }
-                        if own > 0.0 {
-                            ui.add_space(6.0);
-                        }
-                        let (b, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
-                        let on = self.label_filter;
-                        let s = tool(ui, b, Icon::None, false, true, "Show one colour label");
-                        if on > 0 {
-                            ui.painter()
-                                .circle_filled(b.center(), 6.5, LABELS[on as usize - 1].1);
-                        } else {
-                            let line = Stroke::new(1.5, p.dim);
-                            ui.painter().circle_stroke(b.center(), 5.8, line);
-                        }
-                        Popup::menu(&s).show(|ui| {
-                            if let Some(n) = label_list(ui, on, "All labels") {
-                                self.label_filter = n;
-                            }
-                        });
-                        ui.add_space(4.0);
-                        let items = [
-                            (Filter::All, "All"),
-                            (Filter::Picks, "Picks"),
-                            (Filter::Stars, "3+ stars"),
-                            (Filter::Raw, "RAW"),
-                            (Filter::Unedited, "Not edited"),
-                        ];
-                        segments_sized(ui, &mut self.filter, &items, 340.0);
-                    });
-                });
+                self.title_row(ui, &title, folders);
                 ui.add_space(6.0);
                 if folders {
                     self.folder_view(ui);
@@ -426,7 +431,21 @@ impl App {
                     }
                     "No photos here yet. Photos in the linked folder appear as Tone reads them."
                 }
-                _ => "No photos match this filter. Choose All to see every photo here.",
+                _ => {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(ui.available_height() * 0.3);
+                        ui.label(RichText::new("No photos match").font(bold(16.0)));
+                        let text = "No photo here fits the filter or the colour label.";
+                        ui.label(RichText::new(text).color(p.dim));
+                        ui.add_space(8.0);
+                        let on = self.filter != Filter::All || self.label_filter > 0;
+                        if on && line_button(ui, "Show all photos").clicked() {
+                            self.filter = Filter::All;
+                            self.label_filter = 0;
+                        }
+                    });
+                    return;
+                }
             };
             ui.label(RichText::new(text).color(p.dim));
             return;
@@ -507,7 +526,12 @@ impl App {
     /// Drag with the left button to choose all photos that the frame touches.
     fn choose_by_frame(&mut self, ui: &mut Ui, o: Vec2, list: &[i64], places: &[Rect]) {
         let seen = ui.clip_rect();
-        let s = ui.interact(seen, ui.scope_id().with("frame"), Sense::drag());
+        let id = ui.scope_id().with("frame");
+        let s = ui.interact(seen, id, Sense::click_and_drag());
+        // A click next to the photos lets go of all of them.
+        if s.clicked() && self.gliding.is_none() {
+            self.sel.clear();
+        }
         if s.drag_started_by(PointerButton::Primary)
             && self.gliding.is_none()
             && let Some(at) = ui.input(|i| i.pointer.press_origin())
@@ -558,7 +582,11 @@ impl App {
         ui.set_min_width(210.0);
         let ids = self.targets();
         if ids.len() > 1 {
-            ui.label(RichText::new(plural(ids.len())).weak().size(11.5));
+            // In line with the text of the buttons below it.
+            ui.horizontal(|ui| {
+                ui.add_space(ui.spacing().button_padding.x);
+                ui.label(RichText::new(plural(ids.len())).weak().size(11.5));
+            });
         }
         let row = |ui: &mut Ui, on: bool, t: &str, k: &str| {
             let k = RichText::new(crate::system::keys(k)).weak();
