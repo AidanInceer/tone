@@ -7,12 +7,15 @@ use photo_decode::LinearImage;
 use rayon::prelude::*;
 use std::{
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU8, Ordering},
+    },
 };
 
 pub mod models;
 mod noise;
-pub use models::{Kind, available};
+pub use models::{Task, available};
 pub use noise::{Denoiser, reduce_noise, release as release_noise};
 
 /// The model works on pictures of this size.
@@ -37,6 +40,16 @@ fn inside(img: &LinearImage, dabs: &[[f32; 3]], x: f32, y: f32) -> f32 {
 }
 
 static RUNTIME: Mutex<Option<ort::environment::Environment>> = Mutex::new(None);
+
+/// What runs the models: the graphics card or the processor. Nothing until the first use.
+pub fn device() -> Option<&'static str> {
+    match DEVICE.load(Ordering::Relaxed) {
+        1 => Some("the processor"),
+        2 => Some("your graphics card"),
+        _ => None,
+    }
+}
+static DEVICE: AtomicU8 = AtomicU8::new(0);
 
 /// The fastest graphics card.
 pub const FASTEST: i32 = -1;
@@ -64,7 +77,9 @@ fn start(runtime: &Path, model: &Path, gpu: Option<i32>) -> Result<Session> {
             .with_execution_providers([card.build().error_on_failure()])
             .map_err(|e| anyhow!("{e}"))?;
     }
-    b.commit_from_file(model).map_err(e)
+    let s = b.commit_from_file(model).map_err(e)?;
+    DEVICE.store(1 + u8::from(gpu.is_some()), Ordering::Relaxed);
+    Ok(s)
 }
 impl Model {
     /// `runtime` is onnxruntime.dll and `model` is migan.onnx.
@@ -237,8 +252,8 @@ fn brightness(img: &LinearImage, from: [f32; 2], size: [f32; 2]) -> f32 {
 pub fn model() -> Result<Arc<Model>> {
     let mut m = MODEL.lock().unwrap();
     if m.is_none() {
-        *m = models::file(Kind::Engine)
-            .zip(models::file(Kind::Remove))
+        *m = models::engine()
+            .zip(models::chosen(Task::Remove).and_then(|m| m.file))
             .and_then(|(r, f)| Model::load(&r, &f).ok().map(Arc::new));
     }
     m.clone().context("The object removal model did not start")

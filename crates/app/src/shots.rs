@@ -11,6 +11,9 @@ enum Do {
     /** Drag from one point to another. */
     Drag(Pos2, Pos2),
     Click(Pos2),
+    /// Presses at one point, moves to another and keeps holding.
+    Hold(Pos2, Pos2),
+    Release(Pos2),
     /// A click with the right button.
     Right(Pos2),
     /// Holds the middle button and moves from one point to another. Then it stays there for this many frames.
@@ -938,6 +941,115 @@ fn landscape(n: u32) -> image::RgbImage {
         image::Rgb(c.map(|c| c as u8))
     })
 }
+/// The pages of Settings, a theme from a file, and models that change jobs.
+fn settings() -> Vec<Do> {
+    use crate::settings::Page;
+    use Do::*;
+    fn page(a: &mut App, p: Page) {
+        a.settings.page = p;
+        a.dialog = Some(Dialog::Settings);
+        a.toast = None;
+    }
+    fn wear(a: &mut App, name: &str) {
+        let p =
+            PathBuf::from(std::env::var_os("PHOTO_SHOTS").unwrap()).join(format!("{name}.json"));
+        let s = crate::skins::built_in();
+        let s = s.iter().find(|s| s.id == name).unwrap();
+        std::fs::write(&p, crate::skins::write(&s.name, s.dark, &s.look)).unwrap();
+        a.add_themes(&[p]);
+        a.toast = None;
+    }
+    fn jobs(a: &mut App, what: &str) {
+        let t = photo_ai::Task::ALL.map(|t| photo_ai::models::chosen(t).map(|m| m.name));
+        a.shots.log.push(format!(
+            "{what}: {t:?}, {:?}",
+            a.toast.as_ref().map(|t| &t.0)
+        ));
+    }
+    vec![
+        Call("import", |a| {
+            let s = PathBuf::from(std::env::var_os("PHOTO_SAMPLES").unwrap());
+            let all = vec![("Noise".into(), photo_catalog::scan(&s))];
+            a.work.import(all, photo_catalog::Placement::InPlace);
+        }),
+        Settle,
+        Call("general", |a| page(a, Page::General)),
+        Wait(50),
+        Shot("a-general"),
+        Call("themes", |a| page(a, Page::Themes)),
+        Wait(50),
+        Shot("b-themes"),
+        Call("files", |a| page(a, Page::Files)),
+        Wait(30),
+        Shot("c-files"),
+        Call("models", |a| {
+            page(a, Page::Models);
+            jobs(a, "start");
+        }),
+        Wait(50),
+        Shot("d-models"),
+        // Drag the second model onto the first job. The places come from the window size of 1500 x 940.
+        Hold(at(1000.0, 444.0), at(607.0, 307.0)),
+        Shot("e-dragging"),
+        Release(at(607.0, 307.0)),
+        Wait(8),
+        Shot("f-dropped"),
+        Call("after the drag", |a| jobs(a, "after the drag")),
+        Click(at(607.0, 307.0)),
+        Wait(50),
+        Shot("g-menu"),
+        Key(egui::Key::Escape, Modifiers::NONE),
+        Wait(10),
+        Call("a wrong job", |a| {
+            a.use_model(photo_ai::Task::Remove, "nafnet");
+            jobs(a, "a wrong job");
+            a.use_model(photo_ai::Task::RawNoise, "nafnet");
+        }),
+        Call("open", |a| {
+            a.dialog = None;
+            let id = a.list()[0];
+            a.open(id);
+            a.ui.closed.extend(["Basic"]);
+            a.ui.open = [Section::Detail].into();
+        }),
+        Settle,
+        Sharp,
+        Call("reduce", |a| {
+            let e = a.edit().with(Param::AiNoise, 90.0);
+            a.set(e, "AI noise 90");
+        }),
+        Wait(5),
+        Settle,
+        Wait(30),
+        Settle,
+        Shot("h-detail"),
+        Call("midnight", |a| wear(a, "midnight")),
+        Wait(40),
+        Shot("i-midnight"),
+        Call("forest", |a| {
+            wear(a, "forest");
+            a.library();
+        }),
+        Wait(40),
+        Shot("j-forest"),
+        Call("paper", |a| wear(a, "paper")),
+        Wait(40),
+        Shot("k-paper"),
+        Call("themes again", |a| page(a, Page::Themes)),
+        Wait(50),
+        Shot("l-themes-paper"),
+        Call("contrast", |a| {
+            a.dialog = None;
+            wear(a, "contrast");
+            let id = a.list()[0];
+            a.open(id);
+        }),
+        Settle,
+        Wait(60),
+        Shot("m-contrast"),
+        Quit,
+    ]
+}
 /// Before and after of the photos named in PHOTO_COMPARE, for the README.
 fn compare() -> Vec<Do> {
     use Do::*;
@@ -996,11 +1108,16 @@ fn compare() -> Vec<Do> {
         Shot("masks"),
         Call("models", |a| {
             a.library();
-            a.dialog = Some(Dialog::Models);
+            a.open_models();
         }),
         Settle,
         Wait(60),
         Shot("models"),
+        Call("themes", |a| {
+            a.settings.page = crate::settings::Page::Themes
+        }),
+        Wait(60),
+        Shot("themes"),
         Quit,
     ]);
     v
@@ -1141,7 +1258,7 @@ fn noise() -> Vec<Do> {
         Wait(3),
         Settle,
         Call("done", |a| say(a, "another strength")),
-        Call("models", |a| a.dialog = Some(Dialog::Models)),
+        Call("models", |a| a.open_models()),
         Wait(40),
         Shot("d-models"),
         // Adds real downloads, if there are any to test with.
@@ -1233,7 +1350,7 @@ fn tour() -> Vec<Do> {
         }),
         Wait(60),
         Shot("5-add"),
-        Call("models", |a| a.dialog = Some(Dialog::Models)),
+        Call("models", |a| a.open_models()),
         Wait(40),
         Shot("8-models"),
         Call("light", |a| {
@@ -1509,6 +1626,23 @@ pub fn input(a: &mut App, raw: &mut RawInput) {
                 _ => next = true,
             }
         }
+        Do::Hold(p, q) => {
+            raw.events
+                .retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerGone));
+            match n {
+                0 => raw.events.push(Event::PointerMoved(*p)),
+                1 => raw.events.push(button(*p, true)),
+                2..=20 => raw
+                    .events
+                    .push(Event::PointerMoved(p.lerp(*q, (n - 1) as f32 / 19.0))),
+                21..=40 => {}
+                _ => next = true,
+            }
+        }
+        Do::Release(p) => match n {
+            0 => raw.events.push(button(*p, false)),
+            _ => next = true,
+        },
         Do::Right(p) => {
             let press = |pressed| Event::PointerButton {
                 pos: *p,
@@ -1636,6 +1770,8 @@ pub fn run(a: &mut App, ctx: &Context) {
             details()
         } else if std::env::var_os("PHOTO_FLOW").is_some() {
             flow()
+        } else if std::env::var_os("PHOTO_SETTINGS").is_some() {
+            settings()
         } else if std::env::var_os("PHOTO_COMPARE").is_some() {
             compare()
         } else if std::env::var_os("PHOTO_LISTS").is_some() {

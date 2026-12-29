@@ -198,7 +198,7 @@ impl App {
                 let mut n = self.edit();
                 n.removals.push(Removal {
                     dabs,
-                    ai: self.ui.heal_ai && photo_ai::available(photo_ai::Kind::Remove),
+                    ai: self.ui.heal_ai && photo_ai::available(photo_ai::Task::Remove),
                     ..Default::default()
                 });
                 self.ui.heal_pick = HealPick::Removal(n.removals.len() - 1);
@@ -390,7 +390,7 @@ impl App {
                 && let Some(r) = e.removals.get_mut(i)
             {
                 ui.add_space(6.0);
-                if photo_ai::available(photo_ai::Kind::Remove) {
+                if photo_ai::available(photo_ai::Task::Remove) {
                     let old = r.ai;
                     segments(ui, &mut r.ai, &[(false, "From the photo"), (true, "AI on this PC")]);
                     let text = if r.ai {
@@ -399,6 +399,9 @@ impl App {
                         "Copies real texture from this photo. Good for grass, leaves, sky and water."
                     };
                     ui.label(RichText::new(text).weak().size(11.5));
+                    if r.ai {
+                        crate::panels::model_head(ui, a, "Model", photo_ai::Task::Remove);
+                    }
                     ui.add_space(6.0);
                     if r.ai != old {
                         a.ui.heal_ai = r.ai;

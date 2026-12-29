@@ -212,6 +212,7 @@ pub struct App {
     pub strip_open: bool,
     /** Widths of the left and right panels. */
     pub widths: [f32; 2],
+    pub settings: crate::settings::Settings,
     /** Projects whose days are hidden in the left panel. */
     pub folded: HashSet<String>,
     /** Scrolling with the middle button, and whether it ends after this frame. */
@@ -417,6 +418,7 @@ impl App {
             follow: Default::default(),
             strip_open,
             widths,
+            settings: Default::default(),
             folded,
             gliding: None,
             glide_ends: false,
@@ -495,6 +497,8 @@ impl App {
         std::thread::spawn(photo_lens::warm);
         a.presets = built_in();
         a.presets.extend(a.cat.presets()?);
+        a.load_skins();
+        a.load_choices();
         a.reload()?;
         a.resume();
         Ok(a)
@@ -1740,6 +1744,7 @@ impl eframe::App for App {
         }
         self.messages();
         self.free_memory();
+        self.take_downloads();
         self.keep_edit_files();
         self.load_ahead();
         self.follow_links();
@@ -1760,7 +1765,9 @@ impl eframe::App for App {
                 .collect()
         });
         if !dropped.is_empty() {
-            Dialog::add_from(self, dropped);
+            if !self.drop_on_settings(&dropped) {
+                Dialog::add_from(self, dropped);
+            }
         }
         self.resize_edges(&ctx);
         if !self.full {

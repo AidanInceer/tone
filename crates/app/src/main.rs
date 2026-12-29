@@ -14,8 +14,10 @@ mod library;
 mod marks;
 mod panels;
 mod projects;
+mod settings;
 #[cfg(feature = "shots")]
 mod shots;
+mod skins;
 mod system;
 mod theme;
 mod update;

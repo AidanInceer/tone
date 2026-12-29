@@ -19,6 +19,7 @@ photo-fill = { version = "0.1.0", path = "../fill" }
 photo-lens = { version = "0.1.0", path = "../lens" }
 photo-render = { version = "0.1.0", path = "../render" }
 rfd = "0.18.0"
+serde_json = "1.0.157"
 
 [features]
 # Screenshots of the running app, for checks during development.

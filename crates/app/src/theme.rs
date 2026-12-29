@@ -1,10 +1,12 @@
 //! Colours, fonts and icons. Greys are pure neutral, so they do not shift how photo colour looks.
+use crate::skins::mix;
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2,
     Rect, Stroke, Theme, Ui, vec2,
 };
+use std::sync::RwLock;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Palette {
     pub base: Color32,
     pub panel: Color32,
@@ -17,33 +19,42 @@ pub struct Palette {
     pub dim: Color32,
     pub accent: Color32,
 }
-const fn g(v: u8) -> Color32 {
-    Color32::from_rgb(v, v, v)
+impl From<[Color32; 10]> for Palette {
+    fn from(c: [Color32; 10]) -> Self {
+        let [
+            base,
+            panel,
+            head,
+            stage,
+            raise,
+            line,
+            track,
+            ink,
+            dim,
+            accent,
+        ] = c;
+        Self {
+            base,
+            panel,
+            head,
+            stage,
+            raise,
+            line,
+            track,
+            ink,
+            dim,
+            accent,
+        }
+    }
 }
-const DARK: Palette = Palette {
-    base: g(0x18),
-    panel: g(0x1a),
-    head: g(0x1f),
-    stage: g(0x11),
-    raise: g(0x2a),
-    line: g(0x2e),
-    track: g(0x45),
-    ink: g(0xe9),
-    dim: g(0x9e),
-    accent: Color32::from_rgb(0xff, 0x6d, 0x33),
-};
-const LIGHT: Palette = Palette {
-    base: g(0xf5),
-    panel: g(0xf9),
-    head: g(0xff),
-    stage: g(0xe4),
-    raise: g(0xff),
-    line: g(0xe2),
-    track: g(0xcc),
-    ink: g(0x20),
-    dim: g(0x5c),
-    accent: Color32::from_rgb(0xec, 0x55, 0x1a),
-};
+impl Palette {
+    /// The ground of a chosen part, such as one of a few segments.
+    pub fn chosen(&self) -> Color32 {
+        mix(self.panel, self.ink, 0.155)
+    }
+}
+/// The dark and the light theme in use.
+static LOOKS: RwLock<[Option<Palette>; 2]> = RwLock::new([None; 2]);
 /// Every line in the app has this width.
 pub const LINE: f32 = 1.0;
 /// Corner sizes: controls, and the trays that hold them.
@@ -54,7 +65,14 @@ pub fn faint(ui: &Ui) -> Color32 {
     pal(ui).dim.gamma_multiply(0.5)
 }
 pub fn pal(ui: &Ui) -> Palette {
-    if ui.visuals().dark_mode { DARK } else { LIGHT }
+    look(ui.visuals().dark_mode)
+}
+pub fn look(dark: bool) -> Palette {
+    let g = LOOKS.read().unwrap_or_else(|e| e.into_inner());
+    g[usize::from(!dark)].unwrap_or_else(|| {
+        let own = crate::skins::built_in();
+        own.into_iter().find(|s| s.dark == dark).unwrap().look
+    })
 }
 
 pub fn install(ctx: &egui::Context) {
@@ -81,7 +99,12 @@ pub fn install(ctx: &egui::Context) {
         f.families.insert(family, list);
     }
     ctx.set_fonts(f);
-    for (t, p) in [(Theme::Dark, DARK), (Theme::Light, LIGHT)] {
+    dress(ctx, look(true), look(false));
+}
+/// Uses these two palettes from now on.
+pub fn dress(ctx: &egui::Context, dark: Palette, light: Palette) {
+    *LOOKS.write().unwrap_or_else(|e| e.into_inner()) = [Some(dark), Some(light)];
+    for (t, p) in [(Theme::Dark, dark), (Theme::Light, light)] {
         ctx.style_mut_of(t, |s| {
             for (k, z) in [
                 (egui::TextStyle::Body, 12.5),
@@ -100,7 +123,11 @@ pub fn install(ctx: &egui::Context) {
                 ..egui::style::ScrollStyle::floating()
             };
             // Fields to type in need an edge, also on a white dialog.
-            s.visuals.text_edit_bg_color = Some(if t == Theme::Dark { g(0x26) } else { g(0xf0) });
+            s.visuals.text_edit_bg_color = Some(mix(
+                p.panel,
+                p.ink,
+                if t == Theme::Dark { 0.06 } else { 0.04 },
+            ));
             s.interaction.selectable_labels = false;
             // Hints come quickly, also while the mouse still moves.
             s.interaction.tooltip_delay = 0.12;
@@ -116,7 +143,7 @@ pub fn install(ctx: &egui::Context) {
             v.window_stroke = Stroke::new(LINE, p.line);
             v.window_corner_radius = CornerRadius::same(14);
             v.menu_corner_radius = CornerRadius::same(10);
-            v.selection.bg_fill = if t == Theme::Dark { g(0x3c) } else { g(0xd4) };
+            v.selection.bg_fill = mix(p.panel, p.ink, 0.165);
             v.selection.stroke = Stroke::new(1.0, p.ink);
             let on = |a| {
                 if t == Theme::Dark {
@@ -210,6 +237,12 @@ pub enum Icon {
     RejectFlag,
     Gear,
     More,
+    /** Half light, half dark, for themes. */
+    Theme,
+    /** A star with four points, for AI. */
+    Spark,
+    /** A keyboard. */
+    Keys,
     /** A list with some lines ticked. */
     PasteSome,
     Film,
@@ -310,6 +343,15 @@ impl Icon {
             }
             Self::Gear => {
                 "O8 8 4.600O8 8 1.700M13.00 8.00L14.40 8.00M11.54 11.54L12.53 12.53M8.00 13.00L8.00 14.40M4.46 11.54L3.47 12.53M3.00 8.00L1.60 8.00M4.46 4.46L3.47 3.47M8.00 3.00L8.00 1.60M11.54 4.46L12.53 3.47"
+            }
+            Self::Theme => {
+                "O8 8 5.700M8 3.4L11.194 3.4M8 4.7L12.524 4.7M8 6L13.231 6M8 7.3L13.556 7.3M8 8.6L13.568 8.6M8 9.9L13.268 9.9M8 11.2L12.596 11.2M8 12.5L11.333 12.5"
+            }
+            Self::Spark => {
+                "M7 2Q7.600 7.400 13 8Q7.600 8.600 7 14Q6.400 8.600 1 8Q6.400 7.400 7 2M13 1.500L13 4.500M11.500 3L14.500 3"
+            }
+            Self::Keys => {
+                "R1.500 4 13 8 1.800M4.200 6.500L4.300 6.500M7 6.500L7.100 6.500M9.800 6.500L9.900 6.500M5 9.500L11 9.500"
             }
             Self::PasteSome => {
                 "M2.500 4.200L3.800 5.500L6 3M2.500 11.200L3.800 12.500L6 10M8.500 4.500L13.500 4.500M8.500 11.500L13.500 11.500"

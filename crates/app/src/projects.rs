@@ -586,8 +586,8 @@ impl App {
                 q.add(epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(t, uv));
             }
             None => {
-                let dark = self.ctx.theme() == Theme::Dark;
-                q.rect_filled(r, round, Color32::from_gray(if dark { 0x2a } else { 0xdc }));
+                let p = crate::theme::look(self.ctx.theme() == Theme::Dark);
+                q.rect_filled(r, round, crate::skins::mix(p.panel, p.ink, 0.09));
             }
         }
     }

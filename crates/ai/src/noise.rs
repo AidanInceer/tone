@@ -1,7 +1,7 @@
 //! Noise reduction with a model. The photo goes through it in tiles that overlap.
 use crate::{
     FASTEST,
-    models::{self, Kind},
+    models::{self, Input, Model, noise_in},
     start,
 };
 use anyhow::{Result, anyhow};
@@ -177,8 +177,10 @@ impl Denoiser {
 /// The model, and the last clean photo, so that a new strength needs no new run.
 #[derive(Default)]
 struct Kept {
-    model: Option<Denoiser>,
-    photo: Option<(PathBuf, Arc<LinearImage>)>,
+    /** The model with its id. */
+    model: Option<(String, Denoiser)>,
+    /** The path and the model that made it. */
+    photo: Option<(PathBuf, String, Arc<LinearImage>)>,
 }
 static KEPT: Mutex<Option<Kept>> = Mutex::new(None);
 /// Gives back the memory of the noise model and of the last photo.
@@ -195,47 +197,68 @@ fn clean(path: &Path) -> Result<Option<Arc<LinearImage>>> {
         e.into_inner()
     });
     let kept = g.get_or_insert_default();
-    if let Some((p, i)) = &kept.photo
+    let need = "AI noise reduction needs its model. Add it in Settings, AI models";
+    let m = models::chosen(noise_in(path)).ok_or_else(|| anyhow!(need))?;
+    let (runtime, file) = (models::engine(), m.file.clone());
+    let (runtime, file) = runtime.zip(file).ok_or_else(|| anyhow!(need))?;
+    if let Some((p, id, i)) = &kept.photo
         && p == path
+        && *id == m.id
     {
         return Ok(Some(i.clone()));
     }
     kept.photo = None;
-    if kept.model.is_none() {
-        let (Some(r), Some(f)) = (models::file(Kind::Engine), models::file(Kind::Noise)) else {
-            anyhow::bail!("AI noise reduction needs its model. Add it in Settings, AI models");
-        };
+    let load = |gpu| Denoiser::load(&runtime, &file, m.tile, gpu);
+    if kept.model.as_ref().is_none_or(|k| k.0 != m.id) {
+        kept.model = None;
         // Without a fitting graphics card, the processor does it.
-        let gpu = if cfg!(windows) {
-            Denoiser::load(&r, &f, 512, Some(FASTEST)).ok()
+        let fast = if cfg!(windows) {
+            load(Some(FASTEST)).ok()
         } else {
             None
         };
-        kept.model = Some(match gpu {
-            Some(d) => d,
-            None => Denoiser::load(&r, &f, 512, None)?,
-        });
+        let d = fast.map_or_else(|| load(None), Ok);
+        let d = d.map_err(|e| anyhow!("The model {} does not start: {e:#}", m.name))?;
+        kept.model = Some((m.id.clone(), d));
     }
-    let run = |d: &Denoiser| photo_decode::load_denoised(path, &|m| d.mosaic(m));
-    let mut out = run(kept.model.as_ref().unwrap());
+    let mut out = run(path, &m, &kept.model.as_ref().unwrap().1);
     if out.is_err() && cfg!(windows) {
         // For example, too little memory on the graphics card.
-        let (r, f) = (models::file(Kind::Engine), models::file(Kind::Noise));
-        if let Some((r, f)) = r.zip(f) {
-            kept.model = None;
-            kept.model = Some(Denoiser::load(&r, &f, 512, None)?);
-            out = run(kept.model.as_ref().unwrap());
-        }
+        kept.model = None;
+        kept.model = Some((m.id.clone(), load(None)?));
+        out = run(path, &m, &kept.model.as_ref().unwrap().1);
     }
-    let Some(i) = out? else { return Ok(None) };
+    let Some(i) = out.map_err(|e| anyhow!("The model {} failed: {e:#}", m.name))? else {
+        return Ok(None);
+    };
     let i = Arc::new(i);
-    kept.photo = Some((path.into(), i.clone()));
+    kept.photo = Some((path.into(), m.id, i.clone()));
     Ok(Some(i))
 }
+fn run(path: &Path, m: &Model, d: &Denoiser) -> Result<Option<LinearImage>> {
+    if m.input == Input::Bayer {
+        return photo_decode::load_denoised(path, &|x| d.mosaic(x));
+    }
+    let mut img = photo_decode::load(path, photo_decode::Quality::Full)?;
+    let mut level = 1.0;
+    if photo_decode::is_raw(path) {
+        // RAW photos can be dark. The models know pictures with normal light.
+        let mut v: Vec<f32> = img
+            .pixels
+            .iter()
+            .step_by(997)
+            .map(|p| p[1].to_f32())
+            .collect();
+        v.sort_by(f32::total_cmp);
+        level = (0.85 / v[(v.len() - 1) * 98 / 100].max(0.02)).clamp(1.0, 8.0);
+    }
+    d.picture(&mut img, level)?;
+    Ok(Some(img))
+}
 /// Mixes the photo with its clean copy. `strength` is 0 to 1, and `img` has the full or half size.
-/// Files that are not RAW, and sensors that the model does not know, stay as they are.
+/// Photos from sensors that the model does not know stay as they are.
 pub fn reduce_noise(path: &Path, img: &mut LinearImage, strength: f32) -> Result<()> {
-    if strength <= 0.0 || !photo_decode::is_raw(path) {
+    if strength <= 0.0 {
         return Ok(());
     }
     let Some(c) = clean(path)? else {

@@ -59,23 +59,29 @@ Tone works without AI. If you want more, you can add free AI models. They run on
 
 | Model | What it does | Size |
 | --- | --- | --- |
-| **Okeinla** | Removes noise from dark or grainy RAW photos | 109 MB |
+| **Okeinla** | Removes noise from RAW photos, with the most detail | 109 MB |
+| **RawNIND** | Removes noise from RAW photos, three times as fast | 58 MB |
+| **NAFNet** | Removes noise from JPEG and other photos | 108 MB |
 | **MI-GAN** | Fills the gap when you remove an object | 30 MB |
 
-Both also need the **AI engine**, a small helper by Microsoft (8 to 43 MB).
+![The AI models page in Settings](docs/images/ai-models.jpg)
 
-![The AI models window in Tone](docs/images/ai-models.jpg)
-
-1. In Tone, open **Settings** (the gear at the top right) and choose **AI models**.
-2. Choose **Download** next to the AI engine and to each model that you want. Your browser gets the files.
-3. Choose **Add downloaded files** and select them. Tone checks each file and puts it in the right place.
+1. Open **Settings** (the gear at the top right) and choose **AI models**. At the top you see which model does each job.
+2. Drag a model onto a job, or click it. If you don't have it yet, your browser downloads it, and Tone adds it from your Downloads folder.
+3. The first time, your browser also downloads the **AI engine** by Microsoft (8 to 43 MB), which runs the models.
 
 Then use them:
 
-- **Noise:** open a RAW photo and move the **AI noise reduction** slider in **Detail**. It takes a few seconds with a good graphics card on Windows, and half a minute or more without one.
+- **Noise:** open a photo and move the **AI noise reduction** slider in **Detail**. The name of the model is next to it. It takes a few seconds with a good graphics card on Windows, and half a minute or more without one.
 - **Objects:** open **Heal**, paint over an object to remove it, and choose **AI on this PC**.
 
-The AI models are tested on Windows only.
+Do you have another model? [Add your own](docs/ADD-ONS.md#models). The AI models are tested on Windows only.
+
+## Themes
+
+Choose from nine themes in **Settings**, **Themes**, or let Tone follow the light and dark mode of your computer. Themes for VS Code work too: drop the theme file on the page. To make your own, choose **Make your own**, change the colours and save. Tone shows the change at once.
+
+![The themes page in Settings](docs/images/themes.jpg)
 
 ## Good to know
 
@@ -89,4 +95,4 @@ Do you want to build Tone or change the code? See [Developing Tone](docs/DEVELOP
 
 Tone is free to use, change and share under the [MIT licence](LICENSE).
 
-<sub>Photos in the screenshots by Aidan Inceer, all rights reserved. Lens data by the [Lensfun](https://lensfun.github.io) contributors, CC BY-SA 3.0. The AI models have their own licences: Okeinla GPL-3.0, MI-GAN MIT.</sub>
+<sub>Photos in the screenshots by Aidan Inceer, all rights reserved. Lens data by the [Lensfun](https://lensfun.github.io) contributors, CC BY-SA 3.0. The AI models have their own licences: Okeinla and RawNIND GPL-3.0, NAFNet and MI-GAN MIT.</sub>

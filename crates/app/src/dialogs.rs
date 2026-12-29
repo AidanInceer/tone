@@ -46,8 +46,6 @@ pub enum Dialog {
     /// Names of versions that a prune removes.
     Prune(Vec<String>),
     Settings,
-    /// AI models: what they do, and where to get them.
-    Models,
     Project {
         old: String,
         new: Project,
@@ -177,7 +175,7 @@ fn with_version(name: String, version: &Option<String>) -> String {
         None => name,
     }
 }
-fn folder_row(ui: &mut Ui, v: &mut String) {
+pub fn folder_row(ui: &mut Ui, v: &mut String) {
     ui.horizontal(|ui| {
         ui.add(TextEdit::singleline(v).desired_width(ui.available_width() - 74.0));
         if line_button(ui, "Browse").clicked()
@@ -255,12 +253,8 @@ impl App {
         } else {
             (side(self.left, 0) - right) / 2.0
         };
-        let dark = ctx.theme() == Theme::Dark;
-        let (f, c) = if dark {
-            (Color32::from_gray(0xf0), Color32::from_gray(0x14))
-        } else {
-            (Color32::from_gray(0x14), Color32::from_gray(0xfc))
-        };
+        let p = crate::theme::look(ctx.theme() == Theme::Dark);
+        let (f, c) = (p.ink, p.panel);
         Area::new(Id::unique("toast"))
             .order(Order::Tooltip)
             .interactable(self.toast_folder.is_some())
@@ -288,18 +282,6 @@ impl App {
             });
         ctx.request_repaint_after(life.saturating_sub(at.elapsed()) + Duration::from_millis(20));
     }
-    pub fn add_models(&mut self, files: &[PathBuf]) {
-        let mut added = vec![];
-        for f in files {
-            match photo_ai::models::add(f) {
-                Ok(i) => added.push(i.name),
-                Err(e) => return self.say(format!("{e:#}")),
-            }
-        }
-        // The open photo can now show edits that needed the model.
-        self.images.clear();
-        self.say(format!("Added {}", added.join(", ")));
-    }
     pub fn dialogs(&mut self, ctx: &Context) {
         let Some(mut d) = self.dialog.take() else {
             self.dialog_open = false;
@@ -311,18 +293,15 @@ impl App {
         }
         let width = match d {
             Dialog::Keys => 900.0,
+            Dialog::Settings => (ctx.content_rect().width() - 80.0).min(860.0),
             Dialog::Name { .. } | Dialog::Remove(_) | Dialog::RemoveProject(_) => 400.0,
             _ => 540.0,
         };
-        let p = if ctx.theme() == Theme::Dark {
-            0x17
-        } else {
-            0xfc
-        };
+        let p = crate::theme::look(ctx.theme() == Theme::Dark).panel;
         let out = Modal::new(Id::unique("dialog"))
             .frame(
                 Frame::new()
-                    .fill(Color32::from_gray(p))
+                    .fill(p)
                     .stroke(ctx.style_of(ctx.theme()).visuals.window_stroke)
                     .corner_radius(14)
                     .inner_margin(Margin::same(18)),
@@ -575,181 +554,7 @@ impl App {
                 }
                 !(ok || no)
             }
-            Dialog::Settings => {
-                title(ui, "Settings");
-                ui.label(RichText::new("Photos without edits").font(bold(12.5)));
-                ui.add_space(6.0);
-                let [mut profile, mut ca] = self.lens_default;
-                let a = check(ui, &mut profile, "Use the lens profile", "");
-                let b = check(ui, &mut ca, "Remove chromatic aberration", "");
-                if a || b {
-                    self.lens_default = [profile, ca];
-                    let v = format!("{}{}", profile as u8, ca as u8);
-                    let r = self.cat.set_setting("lens", &v);
-                    self.check(r);
-                    // Photos without edits start again with the new choice.
-                    let cur = self.cur.filter(|_| self.mode == Mode::Edit);
-                    self.hist.retain(|_, h| !h.is_new());
-                    if let Some(c) = cur {
-                        self.history(c);
-                    }
-                }
-                ui.add_space(2.0);
-                let text = "For RAW files whose lens Tone knows. JPEG files stay as they are, because most cameras correct them already.";
-                ui.label(RichText::new(text).weak().size(11.5));
-                ui.add_space(8.0);
-                let ids = self.lens_missing();
-                let t = if ids.is_empty() {
-                    "All edited photos have these corrections".to_string()
-                } else {
-                    format!("Also add to {} with edits", plural(ids.len()))
-                };
-                ui.add_enabled_ui(!ids.is_empty() && (profile || ca), |ui| {
-                    let tip = "Adds the lens corrections and keeps all other edits. Ctrl+Z in Library undoes it.";
-                    if line_button(ui, &t).hint(tip).clicked() {
-                        self.add_lens(&ids);
-                    }
-                });
-                ui.add_space(14.0);
-                ui.label(RichText::new("Sorting").font(bold(12.5)));
-                ui.add_space(6.0);
-                let mut on = self.advance;
-                let tip = "After stars or a colour label. Pick and reject stay on the photo, so that the same key can undo them.";
-                if check(ui, &mut on, "Go to the next photo after a rating", tip) {
-                    self.advance = on;
-                    let r = self.cat.set_setting("advance", if on { "1" } else { "0" });
-                    self.check(r);
-                }
-                ui.add_space(14.0);
-                ui.label(RichText::new("Appearance").font(bold(12.5)));
-                ui.add_space(6.0);
-                let now = self.ctx.options(|o| o.theme_preference);
-                let mut t = now;
-                let same = format!("Same as {}", crate::system::NAME);
-                let items = [
-                    (ThemePreference::System, same.as_str()),
-                    (ThemePreference::Light, "Light"),
-                    (ThemePreference::Dark, "Dark"),
-                ];
-                if segments(ui, &mut t, &items) {
-                    self.ctx.set_theme(t);
-                    let name =
-                        ["system", "light", "dark"][items.iter().position(|i| i.0 == t).unwrap()];
-                    let r = self.cat.set_setting("theme", name);
-                    self.check(r);
-                }
-                ui.add_space(10.0);
-                ui.label(RichText::new("Folder for added photos").font(bold(12.5)));
-                ui.add_space(6.0);
-                let saved = self.cat.setting("import.folder").ok().flatten();
-                let old =
-                    saved.unwrap_or_else(|| crate::add::tone_folder().to_string_lossy().into());
-                let mut f = old.clone();
-                folder_row(ui, &mut f);
-                if f != old && !f.trim().is_empty() {
-                    let r = self.cat.set_setting("import.folder", f.trim());
-                    self.check(r);
-                }
-                ui.add_space(10.0);
-                ui.label(RichText::new("Edit files").font(bold(12.5)));
-                ui.add_space(2.0);
-                let text = "Tone keeps a small file with all steps and versions of each edited photo here. If you add the photo again, its edits come back.";
-                ui.label(RichText::new(text).weak().size(11.5));
-                ui.add_space(4.0);
-                let old = self
-                    .work
-                    .edits
-                    .lock()
-                    .unwrap()
-                    .to_string_lossy()
-                    .to_string();
-                let mut f = old.clone();
-                folder_row(ui, &mut f);
-                if f != old && std::path::Path::new(f.trim()).is_dir() {
-                    let r = self.cat.set_setting("edits.folder", f.trim());
-                    let r = r.and_then(|_| self.cat.write_all_edit_files_again());
-                    self.check(r);
-                    *self.work.edits.lock().unwrap() = PathBuf::from(f.trim());
-                    self.edits_due = true;
-                }
-                ui.add_space(12.0);
-                !ui.horizontal(|ui| {
-                    let mut keys = line_button(ui, "Shortcuts").clicked();
-                    if keys {
-                        self.dialog = Some(Dialog::Keys);
-                    }
-                    if line_button(ui, "AI models").clicked() {
-                        self.dialog = Some(Dialog::Models);
-                        keys = true;
-                    }
-                    let right = Layout::right_to_left(Align::Center);
-                    keys || ui
-                        .with_layout(right, |ui| solid_button(ui, "Done", true).clicked())
-                        .inner
-                })
-                .inner
-            }
-            Dialog::Models => {
-                use photo_ai::models;
-                title(ui, "AI models");
-                ui.label("These free add-ons run on this computer, and your photos stay here. They are tested with Tone on Windows.");
-                ui.add_space(10.0);
-                let p = pal(ui);
-                for i in &models::ITEMS {
-                    let here = models::file(i.kind).is_some();
-                    ui.horizontal(|ui| {
-                        ui.set_height(44.0);
-                        ui.vertical(|ui| {
-                            ui.add_space(3.0);
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(i.name).font(bold(12.5)));
-                                let t = format!("{} MB, {}", i.megabytes, i.licence);
-                                ui.label(RichText::new(t).weak().size(11.5));
-                            });
-                            ui.label(RichText::new(i.what).size(11.5).color(p.dim));
-                        });
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let mut open = None;
-                            if here {
-                                ui.label("Added");
-                            } else if line_button(ui, "Download")
-                                .hint("Opens your browser")
-                                .clicked()
-                            {
-                                open = Some(i.url);
-                            }
-                            ui.add_space(4.0);
-                            let about =
-                                Button::new(RichText::new("About").color(p.dim)).frame(false);
-                            if ui.add(about).hint(i.page).clicked() {
-                                open = Some(i.page);
-                            }
-                            if let Some(u) = open
-                                && let Err(e) = crate::system::open_link(u)
-                            {
-                                self.say(format!("Cannot open the browser: {e}"));
-                            }
-                        });
-                    });
-                }
-                ui.add_space(8.0);
-                let text = "Download a file, then choose it with \"Add downloaded files\". Tone checks it and puts it in the right place. You can delete the download after that.";
-                ui.label(RichText::new(text).weak().size(11.5));
-                ui.add_space(12.0);
-                !ui.horizontal(|ui| {
-                    if solid_button(ui, "Add downloaded files", true).clicked()
-                        && let Some(v) = rfd::FileDialog::new()
-                            .set_directory(crate::system::home().join("Downloads"))
-                            .pick_files()
-                    {
-                        self.add_models(&v);
-                    }
-                    let right = Layout::right_to_left(Align::Center);
-                    ui.with_layout(right, |ui| line_button(ui, "Done").clicked())
-                        .inner
-                })
-                .inner
-            }
+            Dialog::Settings => self.settings_body(ui),
             Dialog::RemoveProject(name) => {
                 title(ui, "Remove this project?");
                 let ids: Vec<i64> = self

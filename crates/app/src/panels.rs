@@ -8,6 +8,7 @@ use crate::{
     widgets::*,
 };
 use eframe::egui::*;
+use photo_ai::Task;
 use photo_core::{
     EditState, Param, Section, geometry,
     params::{
@@ -615,7 +616,7 @@ impl App {
             0.14,
         ));
         let fill = if ui.visuals().dark_mode {
-            Color32::from_gray(0x2f)
+            crate::skins::mix(p.panel, p.ink, 0.10)
         } else {
             p.raise
         };
@@ -1200,20 +1201,16 @@ impl App {
                 d.rows(ui, &[Param::GradeBlend, Param::GradeBalance], "Grading");
             }
             Section::Detail => {
-                sub(ui, "AI noise reduction");
-                let raw = a
-                    .cur
-                    .and_then(|c| a.photo(c))
-                    .is_some_and(|p| photo_decode::is_raw(&p.path));
-                if !photo_ai::available(photo_ai::Kind::Noise) {
-                    let tip = "Free models that run on this computer. Your photos stay here.";
-                    if line_button(ui, "Add the AI model").hint(tip).clicked() {
-                        a.dialog = Some(Dialog::Models);
-                    }
-                } else if raw {
+                let path = a.cur.and_then(|c| a.photo(c)).map(|p| p.path.clone());
+                let task = path.map_or(Task::RawNoise, |p| photo_ai::models::noise_in(&p));
+                model_head(ui, a, "AI noise reduction", task);
+                if photo_ai::available(task) {
                     d.rows(ui, &[Param::AiNoise], "AI noise");
                 } else {
-                    ui.label(RichText::new("For RAW photos only").weak().size(11.5));
+                    let tip = "Free models that run on this computer. Your photos stay here.";
+                    if line_button(ui, "Add an AI model").hint(tip).clicked() {
+                        a.open_models();
+                    }
                 }
                 sub_head(ui, "Sharpening");
                 d.amount(
@@ -2142,6 +2139,29 @@ fn combo(ui: &mut Ui, l: &str, now: &str, body: impl FnOnce(&mut Ui)) {
             .selected_text(now)
             .show_ui(ui, body);
     });
+}
+/// A heading with the name of the model that does this job. A click on the name opens the settings.
+pub fn model_head(ui: &mut Ui, a: &mut App, t: &str, task: Task) {
+    ui.horizontal(|ui| {
+        ui.set_height(18.0);
+        ui.spacing_mut().interact_size.y = 18.0;
+        ui.spacing_mut().button_padding = vec2(4.0, 0.0);
+        ui.label(RichText::new(t).font(bold(12.0)));
+        let Some(m) = photo_ai::models::chosen(task).filter(|_| photo_ai::available(task)) else {
+            return;
+        };
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let b = Button::new(RichText::new(m.name).size(11.5).weak()).frame(false);
+            if ui
+                .add(b)
+                .hint("The model for this job. Click to change it.")
+                .clicked()
+            {
+                a.open_models();
+            }
+        });
+    });
+    ui.add_space(2.0);
 }
 fn sub(ui: &mut Ui, t: &str) {
     ui.label(RichText::new(t).font(bold(12.0)));

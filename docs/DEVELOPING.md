@@ -56,15 +56,15 @@ Database triggers list the edit files that are out of date, so no change is miss
 
 `PHOTO_LIBRARY` sets another library file, for tests. The edit files and the `models` folder then go next to it.
 
-## Add an AI model
+## Add a recommended model
 
-Each model needs code that prepares the photo and uses the result, so there is no general plugin system. To add one:
+Users can add their own models without code: see [ADD-ONS.md](ADD-ONS.md). To recommend a model to everyone, add it to `ITEMS` in `crates/ai/src/models.rs`, with its links, size, licence and the SHA-256 of the download. The first model for a job is the one that Tone uses if the user did not choose. Test it on real photos first, and set `quality` and `speed` from 1 to 3.
 
-1. Add an entry to `ITEMS` in `crates/ai/src/models.rs`: links, size, licence, SHA-256 of the download, and its place in the `models` folder. The "AI models" window in Tone shows this list, and it accepts only files with these checksums.
-2. Run the model in `crates/ai`. `noise.rs` works in tiles on the whole photo, and `lib.rs` (`Model::patch`) works on one area.
-3. Call it from `Base` in `crates/fill/src/lib.rs` if it changes the photo before the adjustments.
+For a new job, add a `Task` and the code that prepares the photo. `noise.rs` works in tiles on the whole photo, and `lib.rs` (`Model::patch`) works on one area. A model must be optional, run offline, and have a licence that lets people use it for free. Tone never downloads a model itself.
 
-A model must be optional, run offline, and have a licence that lets people use it for free. Tone never downloads a model itself.
+Themes are in `crates/app/src/skins.rs`.
+
+`cargo run --release -p photo-ai --example addon -- <empty folder> <model file> <photo> <out.png>` adds a model as Tone does and runs it on one photo.
 
 `cargo run --release -p photo-ai --example noise -- <models folder> <graphics card number or cpu> <out.png> <raw> <x> <y> <width>` compares noise reduction models.
 
@@ -74,4 +74,3 @@ These models are candidates for the next tools:
 | --- | --- | --- | --- |
 | Mask an object with a click | [MobileSAM](https://huggingface.co/Acly/MobileSAM) | 45 MB | MIT |
 | Mask the subject | [BiRefNet lite](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX) | 115 MB | MIT |
-| Noise reduction for JPEG | [NAFNet](https://github.com/darktable-org/darktable-ai/releases) | 108 MB | MIT |

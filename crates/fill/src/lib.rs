@@ -4,6 +4,7 @@
 //! `solve` finds where each pixel should come from, on the half-size photo. `apply` then copies
 //! real pixels at any size, so the preview and the full-size export show the same result.
 use half::f16;
+use photo_ai::Task;
 use photo_core::{EditState, Param, params::Removal};
 use photo_decode::{LinearImage, Quality};
 use rayon::prelude::*;
@@ -84,7 +85,13 @@ impl Base {
     }
     /// One number for these edits. 0 if there are none.
     pub fn signature(&self) -> u64 {
-        signature(&self.gone)
+        let model = if self.noise > 0.0 {
+            models(&[Task::RawNoise, Task::PhotoNoise])
+        } else {
+            0
+        };
+        model
+            ^ signature(&self.gone)
             ^ ((self.noise * 100.0).round() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
     }
     /// `load` gives the photo at half or full size. The result has all edits of this base.
@@ -127,9 +134,20 @@ pub fn signature(list: &[Removal]) -> u64 {
         key(Path::new(""), list)
     }
 }
+/// One number for the models that do these jobs, so that another model gives a new picture.
+fn models(tasks: &[Task]) -> u64 {
+    let mut h = DefaultHasher::new();
+    for t in tasks {
+        photo_ai::models::chosen(*t).map(|m| m.id).hash(&mut h);
+    }
+    h.finish()
+}
 fn key(path: &Path, list: &[Removal]) -> u64 {
     let mut h = DefaultHasher::new();
     path.hash(&mut h);
+    if list.iter().any(|r| r.ai) {
+        models(&[Task::Remove]).hash(&mut h);
+    }
     for r in list {
         (r.seed, r.ai).hash(&mut h);
         r.source.map(|s| s.map(f32::to_bits)).hash(&mut h);

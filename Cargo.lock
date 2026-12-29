@@ -2702,6 +2702,8 @@ dependencies = [
  "photo-fill",
  "photo-render",
  "rayon",
+ "serde",
+ "serde_json",
  "sha2",
  "tar",
  "zip",
@@ -2725,6 +2727,7 @@ dependencies = [
  "photo-lens",
  "photo-render",
  "rfd",
+ "serde_json",
  "winresource",
 ]
 

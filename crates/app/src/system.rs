@@ -37,8 +37,26 @@ pub fn data() -> PathBuf {
     }
 }
 /// Opens a web page in the user's browser. Tone itself stays offline.
-pub fn open_link(url: &'static str) -> std::io::Result<()> {
+pub fn open_link(url: &str) -> std::io::Result<()> {
+    // An add-on can name its own page, so only web addresses are allowed.
+    let ok = url.starts_with("https://") && !url.contains([' ', '"', '\'', '<', '>']);
+    if !ok {
+        return Err(std::io::Error::other("this is not a web address"));
+    }
     open_folder(Path::new(url))
+}
+/// Opens a text file in a text editor.
+pub fn open_text(f: &Path) -> std::io::Result<()> {
+    let mut c = if cfg!(windows) {
+        std::process::Command::new("notepad.exe")
+    } else if MAC {
+        let mut c = std::process::Command::new("open");
+        c.arg("-t");
+        c
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    c.arg(f).spawn().map(|_| ())
 }
 /// Opens a folder in the file browser of the system.
 pub fn open_folder(f: &Path) -> std::io::Result<()> {

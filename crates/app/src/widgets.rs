@@ -356,7 +356,7 @@ pub fn segments_sized<T: PartialEq + Copy>(
             .ctx()
             .animate_value_with_time(base.id.with("mark"), n as f32, 0.12);
         let fill = if ui.visuals().dark_mode {
-            Color32::from_gray(0x3a)
+            p.chosen()
         } else {
             p.raise
         };
@@ -424,11 +424,7 @@ pub fn sun_moon(ui: &mut Ui) -> bool {
         pos2(snap(r.left() + 14.0), y),
         pos2(snap(r.right() - 14.0), y),
     );
-    let knob = if dark {
-        Color32::from_gray(0x3a)
-    } else {
-        p.raise
-    };
+    let knob = if dark { p.chosen() } else { p.raise };
     q.circle(a.lerp(b, t), 11.0, knob, Stroke::new(LINE, p.line));
     let sun = if dark {
         p.dim

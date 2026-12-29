@@ -250,10 +250,8 @@ impl App {
         crop: bool,
     ) -> Option<Rect> {
         let mut base = Base::of(e);
-        let raw = self
-            .photo(id)
-            .is_some_and(|p| photo_decode::is_raw(&p.path));
-        if !raw || !photo_ai::available(photo_ai::Kind::Noise) {
+        let task = self.photo(id).map(|p| photo_ai::models::noise_in(&p.path));
+        if !task.is_some_and(photo_ai::available) {
             base.noise = 0.0;
         }
         let fill = base.signature();
