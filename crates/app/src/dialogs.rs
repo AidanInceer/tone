@@ -614,7 +614,7 @@ impl App {
                 ui.label(RichText::new("Sorting").font(bold(12.5)));
                 ui.add_space(6.0);
                 let mut on = self.advance;
-                let tip = "After stars, a colour label, a pick or a reject";
+                let tip = "After stars or a colour label. Pick and reject stay on the photo, so that the same key can undo them.";
                 if check(ui, &mut on, "Go to the next photo after a rating", tip) {
                     self.advance = on;
                     let r = self.cat.set_setting("advance", if on { "1" } else { "0" });

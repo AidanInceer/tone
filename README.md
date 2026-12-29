@@ -2,7 +2,7 @@
 
 **Sort, edit and share your photos, all on your own computer.** Tone is a free photo library and RAW editor for Windows, Mac and Linux. There is no account and no subscription. Your photos never leave your computer, and Tone never changes your originals.
 
-![Editing a photo in Tone](docs/images/edit.png)
+![Editing a photo in Tone](docs/images/edit.jpg)
 
 ## What you can do
 
@@ -13,9 +13,13 @@
 - **Try different looks.** Tone keeps every version, so you can always go back.
 - **Save time.** Copy your edits to many photos, then export them together.
 
+**Before and after,** with the line in the middle to compare them:
+
+![A bird on a branch: the original on the left, the edited photo on the right](docs/images/before-after.jpg)
+
 | Your library | Change one part of a photo |
 | --- | --- |
-| ![The library in Tone](docs/images/library.png) | ![A mask on the sun](docs/images/masks.png) |
+| ![The library in Tone](docs/images/library.jpg) | ![A round mask on the head of a bird](docs/images/masks.jpg) |
 
 ## Install
 
@@ -42,7 +46,7 @@ You see a warning because Tone is new and not signed yet. Tone is made and used 
 ## Get started
 
 1. **Add photos.** Drop a folder on the window. Tone can use the photos where they are, or make copies.
-2. **Pick the best ones.** Use the arrow keys to look through them, `1` to `5` for stars and `A` to pick.
+2. **Pick the best ones.** Use the arrow keys to look through them, `1` to `5` for stars and `A` to pick. To mark many at once, draw a frame around them and right-click.
 3. **Edit.** Press `Enter` to open a photo, then move the sliders on the right. Double-click a slider to reset it.
 4. **Reuse your edits.** Copy them with `Ctrl+C`, select other photos and paste with `Ctrl+V`.
 5. **Export.** Press `Ctrl+E` and choose a size and a folder.
@@ -60,7 +64,7 @@ Tone works without AI. If you want more, you can add free AI models. They run on
 
 Both also need the **AI engine**, a small helper by Microsoft (8 to 43 MB).
 
-![The AI models window in Tone](docs/images/ai-models.png)
+![The AI models window in Tone](docs/images/ai-models.jpg)
 
 1. In Tone, open **Settings** (the gear at the top right) and choose **AI models**.
 2. Choose **Download** next to the AI engine and to each model that you want. Your browser gets the files.
@@ -81,4 +85,8 @@ The AI models are tested on Windows only.
 
 Do you want to build Tone or change the code? See [Developing Tone](docs/DEVELOPING.md).
 
-<sub>The pictures in the screenshots are drawn by a program. Lens data by the [Lensfun](https://lensfun.github.io) contributors, CC BY-SA 3.0. The AI models have their own licences: Okeinla GPL-3.0, MI-GAN MIT.</sub>
+## Licence
+
+Tone is free to use, change and share under the [MIT licence](LICENSE).
+
+<sub>Photos in the screenshots by Aidan Inceer, all rights reserved. Lens data by the [Lensfun](https://lensfun.github.io) contributors, CC BY-SA 3.0. The AI models have their own licences: Okeinla GPL-3.0, MI-GAN MIT.</sub>

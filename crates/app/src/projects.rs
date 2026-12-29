@@ -2,7 +2,7 @@
 use crate::{
     app::*,
     dialogs::Dialog,
-    library::day_title,
+    library::{day_title, short_day},
     marks::mark,
     panels::head_button,
     theme::{Icon, ROUND, bold, icon, pal},
@@ -54,6 +54,8 @@ impl Default for Follow {
 }
 enum Act {
     Open(String),
+    /// Hides or shows the days of a project.
+    Fold(String),
     Add(String),
     Edit(String),
     /** Moves a project to a place in the list. */
@@ -175,6 +177,12 @@ impl App {
     pub fn project(&self, name: &str) -> Option<&Entry> {
         self.projects.iter().find(|e| e.look.name == name)
     }
+    fn save_folded(&mut self) {
+        let mut v: Vec<&str> = self.folded.iter().map(String::as_str).collect();
+        v.sort();
+        let r = self.cat.set_setting("folded", &v.join("\n"));
+        self.check(r);
+    }
     fn save_projects(&mut self) {
         let v: Vec<Project> = self.projects.iter().map(|e| e.look.clone()).collect();
         let r = self.cat.save_projects(&v);
@@ -192,6 +200,10 @@ impl App {
                 name: name.clone(),
                 ..new
             };
+        }
+        if self.folded.remove(old) {
+            self.folded.insert(name.clone());
+            self.save_folded();
         }
         self.save_projects();
         self.edits_due = true;
@@ -234,6 +246,14 @@ impl App {
         let (old, new) = (String::new(), Project::default());
         self.dialog = Some(Dialog::Project { old, new });
     }
+    /// The days of a project, each with its number of photos.
+    fn days_of(&self, name: &str) -> Vec<(String, usize)> {
+        let mut days = std::collections::BTreeMap::<&str, usize>::new();
+        for x in self.photos.iter().filter(|x| x.trip == name) {
+            *days.entry(x.day()).or_default() += 1;
+        }
+        days.into_iter().map(|(d, n)| (d.into(), n)).collect()
+    }
     fn project_list(&mut self, ui: &mut Ui) {
         let p = pal(ui);
         if self.projects.is_empty() {
@@ -266,8 +286,14 @@ impl App {
             let more =
                 Rect::from_center_size(pos2(r.right() - 17.0, r.center().y), vec2(26.0, 28.0));
             let over = ui.rect_contains_pointer(r);
+            // The open project has an arrow that folds its days.
+            let days = if here { self.days_of(name) } else { vec![] };
+            let folds = days.len() > 1;
+            let shut = self.folded.contains(name);
+            let fold = more.translate(vec2(-24.0, 0.0));
             let left = c.right() + 10.0;
-            let room = more.left() - left - 2.0;
+            let end = if folds { fold.left() } else { more.left() };
+            let room = end - left - 2.0;
             let f = FontId::proportional;
             let y = r.center().y;
             line(ui, pos2(left, y - 8.0), name, f(12.5), p.ink, room);
@@ -285,13 +311,36 @@ impl App {
                 WidgetInfo::labeled(Role::Button, true, format!("Options for {name}"))
             });
             let q = Rect::from_center_size(more.center(), Vec2::splat(15.0));
-            if over || Popup::menu(&m).is_open() {
+            if over || here || Popup::menu(&m).is_open() {
                 if m.hovered() {
                     ui.painter().rect_filled(more, 6.0, p.raise);
                 }
                 icon(ui.painter(), q, Icon::More, p.ink);
             } else if e.link.is_some() {
                 icon(ui.painter(), q, Icon::Link, p.dim);
+            }
+            if folds {
+                let id = ui.scope_id().with(("fold", name));
+                let f = ui.interact(fold, id, Sense::click());
+                let tip = if shut {
+                    "Show the dates"
+                } else {
+                    "Hide the dates"
+                };
+                f.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
+                if f.hovered() {
+                    ui.painter().rect_filled(fold, 6.0, p.raise);
+                }
+                let i = if shut {
+                    Icon::ChevronRight
+                } else {
+                    Icon::ChevronDown
+                };
+                let q = Rect::from_center_size(fold.center(), Vec2::splat(15.0));
+                icon(ui.painter(), q, i, if f.hovered() { p.ink } else { p.dim });
+                if f.hint(tip).clicked() {
+                    act = Some(Act::Fold(name.clone()));
+                }
             }
             Popup::menu(&m).show(|ui| project_menu(ui, n, list.len(), e, &mut act));
             s.context_menu(|ui| project_menu(ui, n, list.len(), e, &mut act));
@@ -301,20 +350,19 @@ impl App {
             if s.dragged() || s.drag_stopped() {
                 drag = Some((n, s.drag_stopped()));
             }
-            if here {
-                let mut days: Vec<(String, usize)> = vec![];
-                for x in self.photos.iter().filter(|x| x.trip == *name) {
-                    match days.iter_mut().find(|d| d.0 == x.day()) {
-                        Some(d) => d.1 += 1,
-                        None => days.push((x.day().into(), 1)),
-                    }
-                }
-                days.sort();
-                if days.len() > 1 {
-                    for (d, n) in days {
-                        let l = day_title(&d);
-                        self.side_row(ui, Source::Day(name.clone(), d), None, &l, n);
-                    }
+            if folds && !shut {
+                // In a narrow panel, "6 December 2021" becomes "6 Dec 2021", for all days alike.
+                let room = size.x - 52.0 - 8.0 - 8.0;
+                let wide = |t: String| {
+                    let g = ui.painter().layout_no_wrap(t, f(12.5), p.ink);
+                    g.size().x
+                };
+                let short = days
+                    .iter()
+                    .any(|(d, n)| wide(day_title(d)) + wide(n.to_string()) > room);
+                for (d, n) in days {
+                    let l = if short { short_day(&d) } else { day_title(&d) };
+                    self.side_row(ui, Source::Day(name.clone(), d), None, &l, n);
                 }
             }
         }
@@ -341,6 +389,17 @@ impl App {
                 self.source = Source::Project(t);
                 self.sel.clear();
                 self.scroll_to = self.list().first().copied();
+            }
+            Some(Act::Fold(t)) => {
+                if !self.folded.remove(&t) {
+                    // A day that nobody can see must not stay the choice.
+                    if matches!(&self.source, Source::Day(x, _) if *x == t) {
+                        self.source = Source::Project(t.clone());
+                        self.sel.clear();
+                    }
+                    self.folded.insert(t);
+                }
+                self.save_folded();
             }
             Some(Act::Add(t)) => {
                 self.source = Source::Project(t);
@@ -391,111 +450,115 @@ impl App {
         let (places, height) = crate::layout::cards(list.len() + 1, wide, least, 16.0, |w| {
             (w * 0.62).round() + 52.0
         });
-        ScrollArea::vertical()
-            .auto_shrink(false)
-            .id_salt("folders")
-            .show(ui, |ui| {
-                let (all, _) = ui.allocate_exact_size(vec2(wide, height + 20.0), Sense::hover());
-                // The last card makes a new project.
-                if let Some(r) = places.last().map(|r| r.translate(all.min.to_vec2())) {
-                    let c = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 52.0));
-                    let s = ui.interact(c, ui.scope_id().with("new card"), Sense::click());
-                    s.widget_info(|| WidgetInfo::labeled(Role::Button, true, "New project"));
-                    let ink = if s.hovered() { p.ink } else { p.dim };
-                    let fill = if s.hovered() { p.raise } else { p.stage };
-                    let edge = Stroke::new(1.0, p.line);
-                    ui.painter().rect(c, 9.0, fill, edge, StrokeKind::Inside);
-                    let q = Rect::from_center_size(c.center() - vec2(0.0, 11.0), Vec2::splat(22.0));
-                    icon(ui.painter(), q, Icon::Plus, ink);
-                    let at = c.center() + vec2(0.0, 14.0);
-                    ui.painter().text(
-                        at,
-                        Align2::CENTER_CENTER,
-                        "New project",
-                        FontId::proportional(12.5),
-                        ink,
-                    );
-                    new = s.clicked();
+        let mut area = ScrollArea::vertical().auto_shrink(false).id_salt("folders");
+        let keep = ui.scope_id().with("folders top");
+        let top: f32 = ui.data(|d| d.get_temp(keep)).unwrap_or(0.0);
+        if let Some(y) = self.glide(ui, ui.available_rect_before_wrap(), top) {
+            let most = (height + 20.0 - ui.available_height()).max(0.0);
+            area = area.vertical_scroll_offset(y.min(most));
+        }
+        let gliding = self.gliding.is_some();
+        let out = area.show(ui, |ui| {
+            let (all, _) = ui.allocate_exact_size(vec2(wide, height + 20.0), Sense::hover());
+            // The last card makes a new project.
+            if let Some(r) = places.last().map(|r| r.translate(all.min.to_vec2())) {
+                let c = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 52.0));
+                let s = ui.interact(c, ui.scope_id().with("new card"), Sense::click());
+                s.widget_info(|| WidgetInfo::labeled(Role::Button, true, "New project"));
+                let ink = if s.hovered() { p.ink } else { p.dim };
+                let fill = if s.hovered() { p.raise } else { p.stage };
+                let edge = Stroke::new(1.0, p.line);
+                ui.painter().rect(c, 9.0, fill, edge, StrokeKind::Inside);
+                let q = Rect::from_center_size(c.center() - vec2(0.0, 11.0), Vec2::splat(22.0));
+                icon(ui.painter(), q, Icon::Plus, ink);
+                let at = c.center() + vec2(0.0, 14.0);
+                ui.painter().text(
+                    at,
+                    Align2::CENTER_CENTER,
+                    "New project",
+                    FontId::proportional(12.5),
+                    ink,
+                );
+                new = s.clicked() && !gliding;
+            }
+            for (n, (e, r)) in list.iter().zip(places).enumerate() {
+                let r = r.translate(all.min.to_vec2());
+                if !ui.is_rect_visible(r) {
+                    continue;
                 }
-                for (n, (e, r)) in list.iter().zip(places).enumerate() {
-                    let r = r.translate(all.min.to_vec2());
-                    if !ui.is_rect_visible(r) {
-                        continue;
-                    }
-                    let name = &e.look.name;
-                    let s = ui.interact(r, ui.scope_id().with(("card", name)), Sense::click());
-                    s.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-                    if s.hovered() {
-                        let hover = ui.visuals().widgets.hovered.weak_bg_fill;
-                        ui.painter().rect_filled(r.expand(6.0), 13.0, hover);
-                    }
-                    // One large picture and two small ones, as one shape.
-                    let c = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 52.0));
-                    let round = |nw, ne, sw, se| CornerRadius { nw, ne, sw, se };
-                    if e.cover.len() < 3 {
-                        self.picture(ui.painter(), c, e.cover.first().copied(), 9.0.into());
-                    } else {
-                        let (x, y) = (c.left() + c.width() * 0.66, c.center().y);
-                        let big = Rect::from_min_max(c.min, pos2(x - 1.5, c.bottom()));
-                        let top =
-                            Rect::from_min_max(pos2(x + 1.5, c.top()), pos2(c.right(), y - 1.5));
-                        let low = Rect::from_min_max(pos2(x + 1.5, y + 1.5), c.max);
-                        let q = ui.painter();
-                        self.picture(q, big, Some(e.cover[0]), round(9, 0, 9, 0));
-                        self.picture(q, top, Some(e.cover[1]), round(0, 9, 0, 0));
-                        self.picture(q, low, Some(e.cover[2]), round(0, 0, 0, 9));
-                    }
-                    let m = Rect::from_min_size(
-                        pos2(r.left() + 1.0, c.bottom() + 12.0),
-                        Vec2::splat(28.0),
-                    );
-                    let has = mark(ui, m, &e.look.mark, e.look.colour);
-                    let x = if has {
-                        m.right() + 10.0
-                    } else {
-                        r.left() + 2.0
-                    };
-                    let end = if e.link.is_some() {
-                        r.right() - 22.0
-                    } else {
-                        r.right()
-                    };
-                    line(
-                        ui,
-                        pos2(x, c.bottom() + 18.0),
-                        name,
-                        bold(13.5),
-                        p.ink,
-                        end - x,
-                    );
-                    let days = dates(e);
-                    let sub = if days.is_empty() {
-                        plural(e.count)
-                    } else {
-                        format!("{}, {days}", plural(e.count))
-                    };
-                    let f = FontId::proportional(12.0);
-                    line(
-                        ui,
-                        pos2(x, c.bottom() + 36.0),
-                        &sub,
-                        f,
-                        p.dim,
-                        r.right() - x,
-                    );
-                    if e.link.is_some() {
-                        let q = Rect::from_center_size(
-                            pos2(r.right() - 9.0, c.bottom() + 18.0),
-                            Vec2::splat(15.0),
-                        );
-                        icon(ui.painter(), q, Icon::Link, p.dim);
-                    }
-                    s.context_menu(|ui| project_menu(ui, n, list.len(), e, &mut act));
-                    if s.clicked() {
-                        act = Some(Act::Open(name.clone()));
-                    }
+                let name = &e.look.name;
+                let s = ui.interact(r, ui.scope_id().with(("card", name)), Sense::click());
+                s.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+                if s.hovered() {
+                    let hover = ui.visuals().widgets.hovered.weak_bg_fill;
+                    ui.painter().rect_filled(r.expand(6.0), 13.0, hover);
                 }
-            });
+                // One large picture and two small ones, as one shape.
+                let c = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 52.0));
+                let round = |nw, ne, sw, se| CornerRadius { nw, ne, sw, se };
+                if e.cover.len() < 3 {
+                    self.picture(ui.painter(), c, e.cover.first().copied(), 9.0.into());
+                } else {
+                    let (x, y) = (c.left() + c.width() * 0.66, c.center().y);
+                    let big = Rect::from_min_max(c.min, pos2(x - 1.5, c.bottom()));
+                    let top = Rect::from_min_max(pos2(x + 1.5, c.top()), pos2(c.right(), y - 1.5));
+                    let low = Rect::from_min_max(pos2(x + 1.5, y + 1.5), c.max);
+                    let q = ui.painter();
+                    self.picture(q, big, Some(e.cover[0]), round(9, 0, 9, 0));
+                    self.picture(q, top, Some(e.cover[1]), round(0, 9, 0, 0));
+                    self.picture(q, low, Some(e.cover[2]), round(0, 0, 0, 9));
+                }
+                let m =
+                    Rect::from_min_size(pos2(r.left() + 1.0, c.bottom() + 12.0), Vec2::splat(28.0));
+                let has = mark(ui, m, &e.look.mark, e.look.colour);
+                let x = if has {
+                    m.right() + 10.0
+                } else {
+                    r.left() + 2.0
+                };
+                let end = if e.link.is_some() {
+                    r.right() - 22.0
+                } else {
+                    r.right()
+                };
+                line(
+                    ui,
+                    pos2(x, c.bottom() + 18.0),
+                    name,
+                    bold(13.5),
+                    p.ink,
+                    end - x,
+                );
+                let days = dates(e);
+                let sub = if days.is_empty() {
+                    plural(e.count)
+                } else {
+                    format!("{}, {days}", plural(e.count))
+                };
+                let f = FontId::proportional(12.0);
+                line(
+                    ui,
+                    pos2(x, c.bottom() + 36.0),
+                    &sub,
+                    f,
+                    p.dim,
+                    r.right() - x,
+                );
+                if e.link.is_some() {
+                    let q = Rect::from_center_size(
+                        pos2(r.right() - 9.0, c.bottom() + 18.0),
+                        Vec2::splat(15.0),
+                    );
+                    icon(ui.painter(), q, Icon::Link, p.dim);
+                }
+                s.context_menu(|ui| project_menu(ui, n, list.len(), e, &mut act));
+                if s.clicked() && !gliding {
+                    act = Some(Act::Open(name.clone()));
+                }
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(keep, out.state.clamped_offset().y));
+        self.glide_done();
         self.projects = list;
         self.project_act(act);
         if new {

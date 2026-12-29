@@ -11,6 +11,10 @@ enum Do {
     /** Drag from one point to another. */
     Drag(Pos2, Pos2),
     Click(Pos2),
+    /// A click with the right button.
+    Right(Pos2),
+    /// Holds the middle button and moves from one point to another. Then it stays there for this many frames.
+    Middle(Pos2, Pos2, usize),
     /// Turns the mouse wheel towards the user.
     Wheel(Pos2),
     /// Drags the slider with this label to a place from 0 to 1.
@@ -47,6 +51,8 @@ pub struct Shots {
     pub times: Vec<f32>,
     /** Place in the list, from 0 to 1, while the script scrolls. */
     pub scroll: Option<f32>,
+    /** The top of the grid that is on screen. */
+    pub first: f32,
     image: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<ColorImage>>>>,
 }
 fn only_raw(v: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -907,6 +913,149 @@ fn landscape(n: u32) -> image::RgbImage {
         image::Rgb(c.map(|c| c as u8))
     })
 }
+/// Before and after of the photos named in PHOTO_COMPARE, for the README.
+fn compare() -> Vec<Do> {
+    use Do::*;
+    let mut v = vec![
+        Call("library", |a| {
+            a.set_view(View::Days);
+            a.source = Source::All;
+        }),
+        Settle,
+        Wait(30),
+        Shot("library"),
+    ];
+    let n = std::env::var("PHOTO_COMPARE").unwrap().split(',').count();
+    const NAMES: [&str; 8] = ["0", "1", "2", "3", "4", "5", "6", "7"];
+    for name in &NAMES[..n.min(8)] {
+        v.extend([
+            Call("next", |a| {
+                let all = std::env::var("PHOTO_COMPARE").unwrap();
+                let k = a.shots.log.iter().filter(|l| *l == "step: next").count() - 1;
+                let name = all.split(',').nth(k).unwrap().to_string();
+                let id = a.photos.iter().find(|p| p.name() == name).unwrap().id;
+                a.open(id);
+                a.ui.compare = Compare::Split;
+            }),
+            Settle,
+            Sharp,
+            Settle,
+            Wait(150),
+            Shot(name),
+        ]);
+    }
+    v.extend([
+        Call("edit", |a| {
+            let id = a.photos.iter().find(|p| p.name() == "IMG_4478");
+            let id = id.map_or(a.photos[0].id, |p| p.id);
+            a.open(id);
+            a.ui.compare = Compare::One;
+        }),
+        Settle,
+        Sharp,
+        Settle,
+        Wait(150),
+        Shot("edit"),
+        Call("mask", |a| {
+            let id = a.photos.iter().find(|p| p.name() == "IMG_3560");
+            let id = id.map_or(a.photos[0].id, |p| p.id);
+            a.open(id);
+            a.tool(Tool::Mask);
+            a.ui.mask = 1;
+            a.ui.show_mask = true;
+        }),
+        Settle,
+        Sharp,
+        Settle,
+        Wait(150),
+        Shot("masks"),
+        Call("models", |a| {
+            a.library();
+            a.dialog = Some(Dialog::Models);
+        }),
+        Settle,
+        Wait(60),
+        Shot("models"),
+        Quit,
+    ]);
+    v
+}
+/// The left panel and scrolling, with a copy of a real library.
+fn lists() -> Vec<Do> {
+    use Do::*;
+    fn top(a: &mut App, what: &str) {
+        let (g, s) = (a.gliding.is_some(), a.sel.len());
+        let first = a.shots.first;
+        a.shots
+            .log
+            .push(format!("{what}: top {first:.0}, gliding {g}, selected {s}"));
+    }
+    vec![
+        Call("open", |a| {
+            a.set_view(View::Days);
+            a.widths[0] = 250.0;
+            a.source = Source::Project("Framed".into());
+        }),
+        Settle,
+        Wait(20),
+        Shot("a-wide"),
+        Call("narrow", |a| a.widths[0] = 210.0),
+        Wait(20),
+        Shot("b-narrow"),
+        Call("all", |a| a.source = Source::All),
+        Wait(20),
+        Call("start", |a| top(a, "start")),
+        Middle(at(900.0, 300.0), at(900.0, 520.0), 60),
+        Call("held", |a| top(a, "after holding for 60 frames")),
+        Wait(5),
+        Call("still", |a| top(a, "after letting go")),
+        // A click of the middle button, and then only the mouse moves.
+        Middle(at(900.0, 500.0), at(900.0, 500.0), 1),
+        Hover(at(900.0, 380.0)),
+        Wait(20),
+        Call("free", |a| top(a, "after a click and a move up")),
+        Shot("c-gliding"),
+        Click(at(900.0, 380.0)),
+        Wait(5),
+        Call("end", |a| top(a, "after a click to stop")),
+        Click(at(900.0, 380.0)),
+        Wait(3),
+        Call("select", |a| top(a, "after the next click")),
+        Call("fold", |a| {
+            a.source = Source::Project("Framed".into());
+            a.folded.insert("Framed".into());
+        }),
+        Wait(20),
+        Shot("d-folded"),
+        // A frame around the first photos, then the right-click menu on one of them.
+        Drag(at(700.0, 330.0), at(290.0, 200.0)),
+        Wait(5),
+        Call("framed", |a| top(a, "after drawing a frame")),
+        Right(at(400.0, 230.0)),
+        Wait(60),
+        Shot("e-menu"),
+        Click(at(440.0, 262.0)),
+        Wait(10),
+        Call("picked", |a| {
+            let n = a.photos.iter().filter(|p| p.flag > 0).count();
+            top(a, &format!("{n} picks after the menu"));
+        }),
+        Shot("f-picked"),
+        Key(egui::Key::A, Modifiers::NONE),
+        Wait(5),
+        Call("unpicked", |a| {
+            let n = a.photos.iter().filter(|p| p.flag > 0).count();
+            top(a, &format!("{n} picks after A"));
+        }),
+        Key(egui::Key::A, Modifiers::NONE),
+        Wait(5),
+        Call("again", |a| {
+            let n = a.photos.iter().filter(|p| p.flag > 0).count();
+            top(a, &format!("{n} picks after A again"));
+        }),
+        Quit,
+    ]
+}
 /// AI noise reduction and the page with the models. The samples hold one noisy RAW file.
 fn noise() -> Vec<Do> {
     use Do::*;
@@ -1324,6 +1473,38 @@ pub fn input(a: &mut App, raw: &mut RawInput) {
                 _ => next = true,
             }
         }
+        Do::Right(p) => {
+            let press = |pressed| Event::PointerButton {
+                pos: *p,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            match n {
+                0 => raw.events.push(Event::PointerMoved(*p)),
+                1 => raw.events.push(press(true)),
+                2 => raw.events.push(press(false)),
+                _ => next = true,
+            }
+        }
+        Do::Middle(p, q, stay) => {
+            raw.events
+                .retain(|e| !matches!(e, Event::PointerMoved(_) | Event::PointerGone));
+            let press = |pressed| Event::PointerButton {
+                pos: if pressed { *p } else { *q },
+                button: PointerButton::Middle,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            match n {
+                0 => raw.events.push(Event::PointerMoved(*p)),
+                1 => raw.events.push(press(true)),
+                2 => raw.events.push(Event::PointerMoved(*q)),
+                n if n < 3 + stay => {}
+                n if n == 3 + stay => raw.events.push(press(false)),
+                _ => next = true,
+            }
+        }
         Do::Click(p) => match n {
             0 => raw.events.push(Event::PointerMoved(*p)),
             // The dialog must be under the pointer before the press.
@@ -1419,6 +1600,10 @@ pub fn run(a: &mut App, ctx: &Context) {
             details()
         } else if std::env::var_os("PHOTO_FLOW").is_some() {
             flow()
+        } else if std::env::var_os("PHOTO_COMPARE").is_some() {
+            compare()
+        } else if std::env::var_os("PHOTO_LISTS").is_some() {
+            lists()
         } else if std::env::var_os("PHOTO_NOISE").is_some() {
             noise()
         } else if std::env::var_os("PHOTO_TOUR").is_some() {

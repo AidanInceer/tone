@@ -307,7 +307,7 @@ impl App {
         }
         Popup::menu(&s).show(|ui| {
             if let Some(n) = label_list(ui, label, "No label") {
-                self.label(n);
+                self.set_label(n);
             }
         });
         divider(ui, row.x, row.y);
@@ -373,6 +373,7 @@ impl App {
                 }
             });
             let keys = |ui: &mut Ui, t: &str, k: &str| {
+                let k = crate::system::keys(k);
                 ui.add(Button::new(t).shortcut_text(RichText::new(k).weak()))
                     .clicked()
             };

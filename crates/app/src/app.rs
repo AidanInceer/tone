@@ -212,6 +212,13 @@ pub struct App {
     pub strip_open: bool,
     /** Widths of the left and right panels. */
     pub widths: [f32; 2],
+    /** Projects whose days are hidden in the left panel. */
+    pub folded: HashSet<String>,
+    /** Scrolling with the middle button, and whether it ends after this frame. */
+    pub gliding: Option<crate::library::Glide>,
+    pub glide_ends: bool,
+    /** A frame that the user draws around photos: where it starts in the list, and what was chosen before. */
+    pub frame_from: Option<(Pos2, BTreeSet<i64>)>,
     pub sel: BTreeSet<i64>,
     pub anchor: Option<i64>,
     pub cur: Option<i64>,
@@ -369,7 +376,9 @@ impl App {
         let sort = (by.unwrap_or(Sort::Taken), saved.ends_with('-'));
         let lens = cat.setting("lens")?.unwrap_or("11".into());
         let lens_default = [lens.starts_with('1'), lens.ends_with('1')];
-        let advance = cat.setting("advance")?.as_deref() == Some("1");
+        let advance = cat.setting("advance")?.as_deref() != Some("0");
+        let folded = cat.setting("folded")?.unwrap_or_default();
+        let folded = folded.lines().map(Into::into).collect();
         let widths = cat.setting("widths")?.unwrap_or_default();
         let mut widths = widths.split(' ').map(|w| w.parse().ok());
         let widths =
@@ -408,6 +417,10 @@ impl App {
             follow: Default::default(),
             strip_open,
             widths,
+            folded,
+            gliding: None,
+            glide_ends: false,
+            frame_from: None,
             sel: BTreeSet::new(),
             anchor: None,
             cur: None,
@@ -891,17 +904,25 @@ impl App {
                 self.say_of(&ids, ["rejected", "no flag", "picked"][(f + 1) as usize]);
             }
         }
-        self.go_on(&ids, f != 0);
     }
-    /// Sets a colour label, or removes it if the first photo already has it.
+    /// Picks or rejects the chosen photos. If all of them already have this flag, it goes away.
+    pub fn flag_key(&mut self, f: i8) {
+        let has = self.all_chosen(|p| p.flag == f);
+        self.flag(if has { 0 } else { f });
+    }
+    /// True if there are chosen photos and this holds for each.
+    pub fn all_chosen(&self, f: impl Fn(&photo_catalog::Photo) -> bool) -> bool {
+        let ids = self.targets();
+        !ids.is_empty() && ids.iter().all(|i| self.photo(*i).is_some_and(&f))
+    }
+    /// Sets a colour label, or removes it if all chosen photos already have it.
     pub fn label(&mut self, n: u8) {
+        let has = self.all_chosen(|p| p.label == n);
+        self.set_label(if has { 0 } else { n });
+    }
+    pub fn set_label(&mut self, n: u8) {
         self.edits_changed();
         let ids = self.targets();
-        let has = ids
-            .first()
-            .and_then(|i| self.photo(*i))
-            .is_some_and(|p| p.label == n);
-        let n = if has { 0 } else { n };
         let r = self.cat.set_label(&ids, n);
         if self.check(r).is_some() {
             for i in &ids {
@@ -913,6 +934,7 @@ impl App {
         self.go_on(&ids, n > 0);
     }
     pub fn open(&mut self, id: i64) {
+        self.gliding = None;
         if self.photo(id).is_some_and(|p| p.online && !p.missing) {
             self.say("This photo is only in the cloud. It downloads now.");
         }
@@ -1584,6 +1606,7 @@ impl App {
                         self.library()
                     }
                 }
+                Key::Escape if self.gliding.is_some() => {}
                 Key::Escape => self.sel.clear(),
                 Key::O if crop => {
                     if m.shift {
@@ -1619,8 +1642,8 @@ impl App {
                 Key::T if crop => self.swap_ratio(),
                 Key::I if ed => self.pick(Pick::WhiteBalance),
                 // Middle: pick, reject and clear, below the stars.
-                Key::A | Key::P => self.flag(1),
-                Key::S => self.flag(-1),
+                Key::A | Key::P => self.flag_key(1),
+                Key::S => self.flag_key(-1),
                 Key::D | Key::U => self.flag(0),
                 // Bottom right: zoom, filmstrip, original, full screen.
                 Key::M if ed => {

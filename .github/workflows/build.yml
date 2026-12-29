@@ -7,6 +7,10 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+# A newer push replaces a build that still runs. Builds of tags always finish.
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 permissions:
   contents: read
 env:
@@ -78,6 +82,7 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/app/Cargo.toml | head -1)
           py=python3; command -v python3 > /dev/null || py=python
           mkdir -p out/Tone
+          cp LICENSE out/Tone/LICENSE.txt
           $py tools/licences.py out/Tone/LICENCES.txt
           case $RUNNER_OS in
             Windows)

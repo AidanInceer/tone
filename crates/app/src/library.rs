@@ -10,6 +10,7 @@ use crate::{
     widgets::*,
 };
 use eframe::egui::*;
+use std::collections::BTreeSet;
 
 const MONTHS: [&str; 12] = [
     "January",
@@ -32,6 +33,26 @@ pub fn day_title(d: &str) -> String {
         [y, m, d] if (1..=12).contains(&m) => format!("{d} {} {y}", MONTHS[m - 1]),
         _ => "No date".into(),
     }
+}
+/// "2026-10-04" to "4 Oct 2026".
+pub fn short_day(d: &str) -> String {
+    let t = day_title(d);
+    match t.split(' ').collect::<Vec<_>>()[..] {
+        [d, m, y] => format!("{d} {} {y}", &m[..3]),
+        _ => t,
+    }
+}
+/// Scrolling with the middle mouse button, as in a browser.
+#[derive(Clone, Copy)]
+pub struct Glide {
+    from: Pos2,
+    /// The button was only clicked, so scrolling goes on until the next click.
+    free: bool,
+}
+/// Points per second for this distance from the start. Slow near it, and quickly faster further away.
+fn glide_speed(d: f32) -> f32 {
+    let far = (d.abs() - 10.0).max(0.0);
+    d.signum() * far.powf(1.5) * 1.8
 }
 pub fn frame(ui: &Ui, fill: Color32, m: Margin) -> Frame {
     let _ = ui;
@@ -62,23 +83,17 @@ impl App {
                 p.ink,
             );
         }
-        ui.painter().text(
-            pos2(
-                r.left() + if i.is_some() { 31.0 } else { 52.0 },
-                r.center().y,
-            ),
-            Align2::LEFT_CENTER,
-            label,
-            FontId::proportional(12.5),
-            p.ink,
-        );
-        ui.painter().text(
+        let count = ui.painter().text(
             pos2(r.right() - 8.0, r.center().y),
             Align2::RIGHT_CENTER,
             n,
             FontId::proportional(12.0),
             p.dim,
         );
+        let left = r.left() + if i.is_some() { 31.0 } else { 52.0 };
+        let room = count.left() - 8.0 - left;
+        let f = FontId::proportional(12.5);
+        line(ui, pos2(left, r.center().y), label, f, p.ink, room);
         if resp.clicked() {
             self.source = s;
             self.sel.clear();
@@ -318,6 +333,78 @@ impl App {
             });
         self.panel_edge(ui, area, true);
     }
+    /// Fast scrolling: hold the middle button and move the mouse, or click it once and move.
+    /// `top` is the place of the list now. It returns the new place while the user scrolls.
+    pub fn glide(&mut self, ui: &Ui, area: Rect, top: f32) -> Option<f32> {
+        let (pos, down, pressed, released, stop, dt) = ui.input(|i| {
+            let p = &i.pointer;
+            (
+                p.latest_pos(),
+                p.middle_down(),
+                p.button_pressed(PointerButton::Middle),
+                p.button_released(PointerButton::Middle),
+                i.key_pressed(Key::Escape)
+                    || i.smooth_scroll_delta().y != 0.0
+                    || p.primary_released()
+                    || p.secondary_released()
+                    || !i.focused,
+                i.stable_dt.min(0.05),
+            )
+        });
+        let pos = pos?;
+        match &mut self.gliding {
+            None => {
+                let here = area.contains(pos) && ui.ctx().layer_id_at(pos) == Some(ui.layer_id());
+                if pressed && here && self.dialog.is_none() {
+                    let free = false;
+                    self.gliding = Some(Glide { from: pos, free });
+                }
+            }
+            // The click that stops it must not also select a photo, so the grid still sees it now.
+            Some(_) if stop => self.glide_ends = true,
+            Some(g) if g.free => self.glide_ends = pressed,
+            Some(g) if released => {
+                g.free = (pos.y - g.from.y).abs() < 10.0;
+                self.glide_ends = !g.free;
+            }
+            Some(_) => self.glide_ends = !down,
+        }
+        let g = self.gliding?;
+        let v = glide_speed(pos.y - g.from.y);
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
+        ui.ctx().request_repaint();
+        // The mark at the place where it started.
+        let p = pal(ui);
+        let q = ui
+            .ctx()
+            .layer_painter(LayerId::new(Order::Foreground, ui.scope_id().with("glide")));
+        q.circle(
+            g.from,
+            15.0,
+            p.raise.gamma_multiply(0.92),
+            Stroke::new(1.0, p.track),
+        );
+        q.circle_filled(g.from, 1.8, p.ink);
+        for (y, up) in [(-7.5, true), (7.5, false)] {
+            let c = g.from + vec2(0.0, y);
+            let t = if up { -2.5 } else { 2.5 };
+            let on = v != 0.0 && (v < 0.0) == up;
+            let ink = if on { p.accent } else { p.ink };
+            let points = vec![
+                c + vec2(-3.5, 0.0),
+                c + vec2(0.0, t * 1.4),
+                c + vec2(3.5, 0.0),
+            ];
+            q.add(epaint::PathShape::line(points, Stroke::new(1.6, ink)));
+        }
+        (v != 0.0).then_some((top + v * dt).max(0.0))
+    }
+    /// Runs after the list is drawn.
+    pub fn glide_done(&mut self) {
+        if std::mem::take(&mut self.glide_ends) {
+            self.gliding = None;
+        }
+    }
     fn grid(&mut self, ui: &mut Ui) {
         // Lay out everything first (fast, numbers only). Then draw only what is on screen.
         let list = self.list();
@@ -389,6 +476,11 @@ impl App {
                 area = area.vertical_scroll_offset((r.top() - view * 0.35).max(0.0));
             }
         }
+        let top: f32 = ui.data(|d| d.get_temp(keep)).unwrap_or(0.0);
+        if let Some(y) = self.glide(ui, ui.available_rect_before_wrap(), top) {
+            let most = (height + 20.0 - ui.available_height()).max(0.0);
+            area = area.vertical_scroll_offset(y.min(most));
+        }
         #[cfg(feature = "shots")]
         if let Some(k) = self.shots.scroll.take() {
             area = area.vertical_scroll_offset(k * height);
@@ -396,6 +488,7 @@ impl App {
         let out = area.show_viewport(ui, |ui, view| {
             ui.set_height(height + 20.0);
             let o = ui.max_rect().min.to_vec2();
+            self.choose_by_frame(ui, o, &list, &places);
             for (r, ids) in heads.iter().filter(|h| h.0.intersects(view)) {
                 self.day_head(ui, r.translate(o), ids);
             }
@@ -403,7 +496,124 @@ impl App {
                 self.cell(ui, *id, r.translate(o), true);
             }
         });
-        ui.data_mut(|d| d.insert_temp(keep, out.state.clamped_offset().y));
+        let top = out.state.clamped_offset().y;
+        #[cfg(feature = "shots")]
+        {
+            self.shots.first = top;
+        }
+        ui.data_mut(|d| d.insert_temp(keep, top));
+        self.glide_done();
+    }
+    /// Drag with the left button to choose all photos that the frame touches.
+    fn choose_by_frame(&mut self, ui: &mut Ui, o: Vec2, list: &[i64], places: &[Rect]) {
+        let seen = ui.clip_rect();
+        let s = ui.interact(seen, ui.scope_id().with("frame"), Sense::drag());
+        if s.drag_started_by(PointerButton::Primary)
+            && self.gliding.is_none()
+            && let Some(at) = ui.input(|i| i.pointer.press_origin())
+        {
+            // With Ctrl or Shift, the frame adds to the photos that are chosen now.
+            let more = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+            let before = if more {
+                self.sel.clone()
+            } else {
+                BTreeSet::new()
+            };
+            self.frame_from = Some((at - o, before));
+        }
+        let Some((from, before)) = &self.frame_from else {
+            return;
+        };
+        if let Some(to) = ui.input(|i| i.pointer.latest_pos()) {
+            let r = Rect::from_two_pos(*from, to - o);
+            self.sel = before.clone();
+            let hit = list.iter().zip(places).filter(|x| x.1.intersects(r));
+            self.sel.extend(hit.map(|x| *x.0));
+            // At the edge of the list, it scrolls.
+            let past = (to.y - seen.bottom()).max(0.0) + (to.y - seen.top()).min(0.0);
+            if past != 0.0 {
+                let dt = ui.input(|i| i.stable_dt.min(0.05));
+                let step = -past.signum() * (300.0 + past.abs() * 12.0) * dt;
+                ui.scroll_with_delta_animation(vec2(0.0, step), style::ScrollAnimation::none());
+                ui.ctx().request_repaint();
+            }
+            let p = pal(ui);
+            let layer = LayerId::new(Order::Foreground, ui.scope_id().with("frame"));
+            let q = ui.ctx().layer_painter(layer).with_clip_rect(seen);
+            let line = Stroke::new(1.0, p.ink);
+            q.rect(
+                r.translate(o),
+                3.0,
+                p.ink.gamma_multiply(0.10),
+                line,
+                StrokeKind::Inside,
+            );
+        }
+        if ui.input(|i| !i.pointer.primary_down()) {
+            self.frame_from = None;
+        }
+    }
+    /// The right-click menu. It works on all chosen photos.
+    fn photo_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(210.0);
+        let ids = self.targets();
+        if ids.len() > 1 {
+            ui.label(RichText::new(plural(ids.len())).weak().size(11.5));
+        }
+        let row = |ui: &mut Ui, on: bool, t: &str, k: &str| {
+            let k = RichText::new(crate::system::keys(k)).weak();
+            let hit = ui.add(Button::selectable(on, t).shortcut_text(k)).clicked();
+            if hit {
+                ui.close();
+            }
+            hit
+        };
+        for (f, t, k) in [(1, "Pick", "A"), (-1, "Reject", "S")] {
+            let on = self.all_chosen(|p| p.flag == f);
+            if row(ui, on, t, k) {
+                self.flag_key(f);
+            }
+        }
+        if row(ui, false, "Clear pick or reject", "D") {
+            self.flag(0);
+        }
+        ui.separator();
+        ui.menu_button("Stars", |ui| {
+            for n in (0..=5u8).rev() {
+                let t = match n {
+                    0 => "No stars".into(),
+                    1 => "1 star".into(),
+                    n => format!("{n} stars"),
+                };
+                let on = self.all_chosen(|p| p.rating == n);
+                if row(ui, on, &t, &n.to_string()) {
+                    self.rate(n);
+                }
+            }
+        });
+        ui.menu_button("Colour label", |ui| {
+            let all = (1..=5).find(|n| self.all_chosen(|p| p.label == *n));
+            if let Some(n) = label_list(ui, all.unwrap_or(0), "No label") {
+                self.set_label(n);
+                ui.close();
+            }
+        });
+        ui.separator();
+        if row(ui, false, "Copy edits", "Ctrl+C") {
+            self.copy();
+        }
+        ui.add_enabled_ui(self.clip.is_some(), |ui| {
+            if row(ui, false, "Paste edits", "Ctrl+V") {
+                self.paste();
+            }
+        });
+        if row(ui, false, "Export", "Ctrl+E") {
+            Dialog::export(self);
+        }
+        ui.separator();
+        if row(ui, false, "Remove from the library", "") {
+            self.dialog = Some(Dialog::Remove(ids));
+        }
     }
     /// The title of a day. A click selects its photos.
     fn day_head(&mut self, ui: &mut Ui, r: Rect, ids: &[i64]) {
@@ -437,7 +647,7 @@ impl App {
             ink,
             r.right() - left,
         );
-        if s.clicked() {
+        if s.clicked() && self.gliding.is_none() {
             if !ui.input(|i| i.modifiers.command) {
                 self.sel.clear();
             }
@@ -565,7 +775,18 @@ impl App {
             );
             q.rect_stroke(r.expand(1.0), 7.0, line, StrokeKind::Outside);
         }
-        if s.double_clicked() {
+        // A right click on a photo that is not chosen chooses only that one.
+        if s.secondary_clicked() && !self.sel.contains(&id) {
+            if self.mode == Mode::Edit {
+                self.open(id);
+            }
+            self.sel = [id].into();
+            self.anchor = Some(id);
+        }
+        s.context_menu(|ui| self.photo_menu(ui));
+        if self.gliding.is_some() {
+            // This click only stops the scrolling.
+        } else if s.double_clicked() {
             self.open(id);
         } else if s.clicked() {
             let m = ui.input(|i| i.modifiers);
@@ -610,5 +831,21 @@ impl App {
         } else {
             self.bulk(ids, e, &s, &format!("Preset: {name}"));
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn short_dates() {
+        assert_eq!(short_day("2021-12-06"), "6 Dec 2021");
+        assert_eq!(short_day("2024-05-13"), "13 May 2024");
+        assert_eq!(short_day(""), "No date");
+    }
+    #[test]
+    fn scrolls_faster_further_away() {
+        assert_eq!(glide_speed(8.0), 0.0);
+        assert!(glide_speed(60.0) > 0.0 && glide_speed(-60.0) < 0.0);
+        assert!(glide_speed(300.0) > 8.0 * glide_speed(60.0));
     }
 }
