@@ -103,14 +103,61 @@ On a Mac, use `Cmd` for `Ctrl` and `Option` for `Alt`. Press `?` in Tone for the
 - **Linked folders:** Tone only reads them. On Windows, OneDrive files that are online-only download when you open or export them.
 - Removing a project or a photo from Tone never deletes the photo file.
 
-## Object removal with AI (optional)
+## Add AI models (optional)
 
-Tone removes objects with matching texture from the same photo. It can also use a small AI model on your computer. The model is not included. Put these files in a `models` folder in the library folder above, or next to the program:
+Tone works without AI. You can add models that run on your own computer. No photo leaves it. Tone does not download models itself, so you choose what to add.
 
-- `models/migan.onnx`: [MI-GAN 512](https://huggingface.co/andraniksargsyan/migan), 29.5 MB, MIT, Picsart AI Research. SHA-256 `593eba0b7e04730f1b61c0a3cbca68d97d8d6a7ff5c6a44a7b9d7fcd880fc5ae`.
-- `models/runtime/`: the library file from [ONNX Runtime 1.22](https://github.com/microsoft/onnxruntime/releases/tag/v1.22.1), MIT, Microsoft. Name it `onnxruntime.dll` on Windows, `libonnxruntime.dylib` on macOS and `libonnxruntime.so` on Linux.
+A model is a file in the `models` folder. Make that folder in the library folder (see [Where your files are](#where-your-files-are)) or next to the program. Tone finds the files at the next start.
 
-This is tested on Windows only. Tone switches off the telemetry of ONNX Runtime.
+### What works now
+
+| Use | Model | Size | Licence |
+| --- | --- | --- | --- |
+| Remove objects, in **Heal** | [MI-GAN 512](https://huggingface.co/andraniksargsyan/migan) by Picsart AI Research | 29.5 MB | MIT |
+
+You need two files: the model, and ONNX Runtime by Microsoft (MIT), which runs it.
+
+| System | ONNX Runtime download | Size | File to take from `lib` | New name |
+| --- | --- | --- | --- | --- |
+| Windows | [onnxruntime-win-x64-1.22.1.zip](https://github.com/microsoft/onnxruntime/releases/download/v1.22.1/onnxruntime-win-x64-1.22.1.zip) | 73 MB | `onnxruntime.dll` | the same |
+| macOS | [onnxruntime-osx-universal2-1.22.0.tgz](https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-osx-universal2-1.22.0.tgz) | 54 MB | `libonnxruntime.1.22.0.dylib` | `libonnxruntime.dylib` |
+| Linux | [onnxruntime-linux-x64-1.22.0.tgz](https://github.com/microsoft/onnxruntime/releases/download/v1.22.0/onnxruntime-linux-x64-1.22.0.tgz) | 8 MB | `libonnxruntime.so.1.22.0` | `libonnxruntime.so` |
+
+1. Download [migan.onnx](https://huggingface.co/andraniksargsyan/migan/resolve/main/migan.onnx).
+2. Download ONNX Runtime for your system and unpack it.
+3. Put the files here:
+
+```text
+models/
+  migan.onnx
+  runtime/
+    onnxruntime.dll      (Windows)
+    libonnxruntime.dylib (macOS)
+    libonnxruntime.so    (Linux)
+```
+
+4. Start Tone again. In **Heal**, object removal now has the choice **AI on this PC**.
+
+To check the model file, compare its SHA-256 with `593eba0b7e04730f1b61c0a3cbca68d97d8d6a7ff5c6a44a7b9d7fcd880fc5ae`: use `Get-FileHash migan.onnx` on Windows, `shasum -a 256 migan.onnx` on macOS or `sha256sum migan.onnx` on Linux. AI object removal is tested on Windows only.
+
+### Planned
+
+**Tone cannot use these models yet.** They are the candidates for the next AI tools, so there is no need to download them now.
+
+| Use | Candidate | Size | Licence | Notes |
+| --- | --- | --- | --- | --- |
+| Noise reduction | [NAFNet](https://github.com/darktable-org/darktable-ai/releases) (`denoise-nafnet`) | 108 MB | MIT | Packaged by the darktable project. Trained on phone photos |
+| Noise reduction | [NIND UNet](https://github.com/darktable-org/darktable-ai/releases) (`denoise-nind`) | 55 MB | GPL-3.0 | Packaged by the darktable project. Trained on photos with real noise |
+| Noise reduction | [SCUNet](https://huggingface.co/Heliosoph/scunet-onnx) (`scunet_color_real_psnr`) | 77 MB | Apache-2.0 | Two files that must stay together |
+| Mask an object with a click | [MobileSAM](https://huggingface.co/Acly/MobileSAM) | 45 MB | MIT | Two files |
+| Mask an object with a click | [SAM 2.1 tiny](https://github.com/darktable-org/darktable-ai/releases) (`mask-object-sam21-tiny`) | 143 MB | Apache-2.0 | Newer and larger |
+| Mask the subject | [BiRefNet lite](https://huggingface.co/onnx-community/BiRefNet_lite-ONNX) (`model_fp16.onnx`) | 115 MB | MIT | Needs no click |
+
+Sizes and licences were checked on 29 December 2026.
+
+### For developers
+
+Tone has no general plugin system: each model needs code that prepares the photo and uses the result. `crates/ai/src/lib.rs` shows how. It finds the files, starts ONNX Runtime with its telemetry off, runs the model, and frees the memory after use. A new model must be optional, run offline and have a licence that allows sharing.
 
 ## Build it yourself
 
