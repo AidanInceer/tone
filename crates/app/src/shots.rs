@@ -940,10 +940,25 @@ fn tour() -> Vec<Do> {
         Settle,
         Wait(150),
         Shot("2-edit"),
-        Call("tool", |a| a.tool(Tool::Crop)),
+        Call("tool", |a| {
+            let e = a.edit().with(Param::Angle, 2.0);
+            a.set(e, "Angle +2.0");
+            a.tool(Tool::Crop);
+        }),
         Settle,
         Wait(30),
         Shot("3-crop"),
+        Call("mask", |a| {
+            use photo_core::params::MaskShape;
+            a.tool(Tool::Mask);
+            let (a1, b1) = ([0.5, 0.05], [0.5, 0.5]);
+            a.add_mask(MaskShape::Linear { a: a1, b: b1 }, Some("Sky"));
+            let (centre, radius) = ([0.25, 0.42], [0.16, 0.22]);
+            a.add_mask(MaskShape::Radial { centre, radius }, Some("Sun"));
+        }),
+        Settle,
+        Wait(60),
+        Shot("6-mask"),
         Call("keys", |a| {
             a.tool(Tool::Adjust);
             a.dialog = Some(Dialog::Keys);
@@ -957,6 +972,12 @@ fn tour() -> Vec<Do> {
         }),
         Wait(60),
         Shot("5-add"),
+        Call("light", |a| {
+            a.dialog = None;
+            a.ctx.set_theme(Theme::Light);
+        }),
+        Wait(40),
+        Shot("7-light"),
         Quit,
     ]
 }
