@@ -1080,8 +1080,32 @@ impl App {
         }
     }
     fn files_page(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("Photos folder").font(bold(12.5)));
+        ui.add_space(2.0);
+        let text = "The folder that holds all your trips or projects. Each folder in it is a project in Tone.";
+        ui.label(RichText::new(text).weak().size(11.5));
+        ui.add_space(4.0);
+        let home = self.home();
+        ui.horizontal(|ui| {
+            let t = home.as_ref().map(|h| h.to_string_lossy().to_string());
+            ui.label(t.unwrap_or_else(|| "Not chosen yet".into()));
+            let word = if home.is_some() { "Change" } else { "Choose" };
+            if line_button(ui, word).clicked() {
+                self.ask_home();
+            }
+            let tip = "The projects stay, but new folders no longer become projects.";
+            if home.is_some() && line_button(ui, "Stop using it").hint(tip).clicked() {
+                self.leave_home();
+            }
+        });
+        ui.add_space(14.0);
         ui.label(RichText::new("Folder for added photos").font(bold(12.5)));
         ui.add_space(6.0);
+        if self.home().is_some() {
+            let text = "Only for projects that are not in the photos folder.";
+            ui.label(RichText::new(text).weak().size(11.5));
+            ui.add_space(2.0);
+        }
         let saved = self.cat.setting("import.folder").ok().flatten();
         let old = saved.unwrap_or_else(|| crate::add::tone_folder().to_string_lossy().into());
         let mut f = old.clone();

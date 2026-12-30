@@ -51,6 +51,9 @@ impl Catalog {
     }
     /// Takes a project and its photos out of the library. All files stay on disk.
     pub fn remove_project(&mut self, name: &str) -> Result<()> {
+        for l in self.links()?.iter().filter(|l| l.trip == name) {
+            self.leave_out(&l.folder, true)?;
+        }
         let t = self.db.transaction()?;
         for sql in [
             "DELETE FROM link WHERE trip = ?",
@@ -64,6 +67,10 @@ impl Catalog {
     /// The folder for the imported photos of a project. A project keeps its folder when its name changes,
     /// and two projects never share one.
     pub fn project_folder(&self, root: &Path, name: &str) -> Result<PathBuf> {
+        // A linked project is a folder already.
+        if let Some(l) = self.links()?.into_iter().find(|l| l.trip == name) {
+            return Ok(l.folder);
+        }
         let below = |dir: &Path| {
             let s = links::start_of(dir);
             (s.chars().count() as i64, s)
@@ -207,19 +214,19 @@ mod tests {
         assert!(c.create_project(&empty("Japan")).is_err());
         assert_eq!(c.projects().unwrap()[0].name, "Later");
         add(&mut c, 0, "Japan");
-        assert!(root.join("Japan/0.jpg").exists());
+        assert!(root.join("Japan/Raw/0.jpg").exists());
         // After a new name, more photos still go to the same folder. A new "Japan" gets another one.
         c.rename_project("Japan", "Asia").unwrap();
         add(&mut c, 1, "Asia");
-        assert!(root.join("Japan/1.jpg").exists());
+        assert!(root.join("Japan/Raw/1.jpg").exists());
         add(&mut c, 2, "Japan");
-        assert!(root.join("Japan 2/2.jpg").exists());
+        assert!(root.join("Japan 2/Raw/2.jpg").exists());
         assert_eq!(c.count_known(&files).unwrap(), 3);
         c.remove_project("Asia").unwrap();
         assert_eq!(
             (c.photos().unwrap().len(), c.count_known(&files).unwrap()),
             (1, 1)
         );
-        assert!(root.join("Japan/0.jpg").exists() && files[0].exists());
+        assert!(root.join("Japan/Raw/0.jpg").exists() && files[0].exists());
     }
 }

@@ -52,7 +52,10 @@ fn main() -> anyhow::Result<()> {
         let mut img = load(p, Quality::Half)?;
         let t = Instant::now();
         photo_ai::reduce_noise(p, &mut img, 0.8)?;
-        println!("noise, model ready {ready}: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+        println!(
+            "noise, model ready {ready}: {:.0} ms",
+            t.elapsed().as_secs_f64() * 1e3
+        );
     }
     Ok(())
 }

@@ -51,6 +51,10 @@ pub struct AddForm {
     project: String,
     /** The Tone folder. Each project has a folder in it. */
     folder: String,
+    /** The photos folder, if there is one. New projects are folders in it. */
+    home: Option<PathBuf>,
+    /** A folder in the open project that the photos go to. */
+    into: Option<PathBuf>,
     preset: Option<usize>,
     news: Receiver<News>,
     tell: Sender<News>,
@@ -109,7 +113,7 @@ impl AddForm {
             ctx.request_repaint();
         });
         let here = match &a.source {
-            Source::Project(t) | Source::Day(t, _) if a.mode == Mode::Library => Some(t.clone()),
+            s if a.mode == Mode::Library => s.trip().cloned(),
             _ => None,
         };
         let has_link = here
@@ -117,6 +121,11 @@ impl AddForm {
             .and_then(|t| a.project(t))
             .is_some_and(|e| e.link.is_some());
         let folder = a.cat.setting("import.folder").ok().flatten();
+        let home = a.home().filter(|h| h.is_dir());
+        let into = match &a.source {
+            Source::Folder(_, f) if here.is_some() => Some(f.clone()),
+            _ => None,
+        };
         Self {
             from: vec![],
             found: None,
@@ -133,10 +142,24 @@ impl AddForm {
             name: String::new(),
             project: here.unwrap_or_default(),
             folder: folder.unwrap_or_else(|| tone_folder().to_string_lossy().into()),
+            home,
+            into,
             preset: None,
             news,
             tell,
         }
+    }
+    /// The folder that holds the folder of each project.
+    fn root(&self) -> PathBuf {
+        match &self.home {
+            Some(h) if self.to != To::Existing => h.clone(),
+            _ => PathBuf::from(self.folder.trim()),
+        }
+    }
+    /// The open folder, while the photos go to its project.
+    fn into_here(&self, s: &Source) -> Option<PathBuf> {
+        let same = self.to == To::Existing && s.trip() == Some(&self.project);
+        self.into.clone().filter(|_| same)
     }
     /// Looks through the source in the background: first the count, then a few pictures.
     fn look(&mut self, from: Vec<PathBuf>, ctx: &Context) {
@@ -288,6 +311,16 @@ impl App {
         title(ui, "Add photos");
         self.source_box(ui, f);
         ui.add_space(4.0);
+        if f.from.is_empty() && f.home.is_none() {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("All your trips are in one folder?").weak());
+                let tip = "Shows every folder in it as a project, with its subfolders.";
+                if line_button(ui, "Choose photos folder").hint(tip).clicked() {
+                    self.ask_home();
+                }
+            });
+        }
 
         let one_folder = matches!(&f.from[..], [d] if d.is_dir());
         if one_folder {
@@ -389,12 +422,18 @@ impl App {
                 To::Existing => f.project.clone(),
                 To::Split => "each project".into(),
             };
-            let root = PathBuf::from(f.folder.trim());
+            let root = f.root();
             let at = match (f.to, name.is_empty()) {
                 (_, true) => root,
-                (To::Split, _) => root.join("(project name)"),
-                _ => self.cat.project_folder(&root, &name).unwrap_or(root),
+                (To::Split, _) => root.join("(project name)").join("Raw"),
+                _ => f
+                    .into_here(&self.source)
+                    .unwrap_or_else(|| self.cat.import_folder(&root, &name).unwrap_or(root)),
             };
+            // A project that is a folder on disk decides itself where its photos are.
+            let linked =
+                f.to == To::Existing && self.project(&name).is_some_and(|e| e.link.is_some());
+            let fixed = linked || f.to != To::Existing && f.home.is_some();
             ui.horizontal(|ui| {
                 let (r, _) =
                     ui.allocate_exact_size(vec2(ui.available_width() - 66.0, 28.0), Sense::hover());
@@ -411,7 +450,8 @@ impl App {
                 );
                 let tip =
                     "Choose another Tone folder. Photos that are already in Tone do not move.";
-                if line_button(ui, "Change").hint(tip).clicked()
+                if !fixed
+                    && line_button(ui, "Change").hint(tip).clicked()
                     && let Some(d) = rfd::FileDialog::new()
                         .set_directory(&f.folder)
                         .pick_folder()
@@ -462,8 +502,11 @@ impl App {
         let r = self.cat.set_setting("import.folder", f.folder.trim());
         self.check(r);
         self.preset_after_import = f.preset.map(|i| self.presets[i].1.clone());
-        self.work
-            .import(sets, Placement::CopyTo(PathBuf::from(f.folder.trim())));
+        let place = match f.into_here(&self.source) {
+            Some(d) => Placement::Into(d),
+            None => Placement::CopyTo(f.root()),
+        };
+        self.work.import(sets, place);
         true
     }
     /// Where the photos come from: a place to drop them, and then a look at what was found.

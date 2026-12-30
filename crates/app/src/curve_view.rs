@@ -38,7 +38,12 @@ fn shift(c: &mut [[f32; 2]], i: usize, v: [f32; 2]) {
 struct Held(usize, [f32; 2]);
 
 /// `tab` 0 is the regions, then RGB, red, green and blue. `bars` is a histogram for the background.
-pub fn curve_editor(ui: &mut Ui, tab: usize, e: &mut EditState, bars: Option<&[[u32; 3]]>) -> Act {
+pub fn curve_editor(
+    ui: &mut Ui,
+    tab: usize,
+    e: &mut EditState,
+    bars: Option<&crate::hist::Hist>,
+) -> Act {
     let p = pal(ui);
     let w = ui.available_width();
     // In a wide panel the curve gets wider, but not so high that the sliders leave the screen.
@@ -169,16 +174,8 @@ pub fn curve_editor(ui: &mut Ui, tab: usize, e: &mut EditState, bars: Option<&[[
     let pt = ui.painter_at(all);
     let edge = Stroke::new(LINE, p.line);
     pt.rect(all, ROUND, p.stage, edge, StrokeKind::Inside);
-    if let Some(b) = bars.filter(|b| b.len() > 8) {
-        let sum = |v: &[u32; 3]| v.iter().sum::<u32>() as f32;
-        let top = b[1..b.len() - 1].iter().map(sum).fold(1.0, f32::max);
-        let w = r.width() / b.len() as f32;
-        for (i, v) in b.iter().enumerate() {
-            let h = (sum(v) / top).min(1.0).sqrt() * r.height() * 0.75;
-            let x = r.left() + i as f32 * w;
-            let bar = Rect::from_min_max(pos2(x, r.bottom() - h), pos2(x + w + 0.5, r.bottom()));
-            pt.rect_filled(bar, 0.0, p.ink.gamma_multiply(0.07));
-        }
+    if let Some(b) = bars {
+        b.draw_sum(&pt, r, &p);
     }
     let thin = Stroke::new(1.0, p.line);
     for i in 0..=4 {

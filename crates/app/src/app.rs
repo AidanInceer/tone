@@ -29,6 +29,31 @@ pub enum Source {
     Edited,
     Project(String),
     Day(String, String),
+    /** A folder on disk, in this project. */
+    Folder(String, PathBuf),
+}
+impl Source {
+    /// The project that this belongs to.
+    pub fn trip(&self) -> Option<&String> {
+        match self {
+            Self::Project(t) | Self::Day(t, _) | Self::Folder(t, _) => Some(t),
+            _ => None,
+        }
+    }
+}
+/// The order of the projects.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ProjectOrder {
+    Own,
+    Newest,
+    Name,
+}
+/// One action in the library that can be undone.
+pub enum Step {
+    /// Photos that one bulk edit changed.
+    Edits(Vec<i64>),
+    /// Where these photos were before.
+    Moved(Vec<photo_catalog::Goal>),
 }
 /// How the library shows photos.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -142,7 +167,7 @@ pub struct Ui2 {
     /** Colour that the mixer shows. */
     pub band: usize,
     pub more_masks: bool,
-    pub hist: Option<Vec<[u32; 3]>>,
+    pub hist: Option<crate::hist::Hist>,
     pub full_seen: f64,
 }
 #[derive(Default)]
@@ -217,11 +242,18 @@ pub struct App {
     pub settings: crate::settings::Settings,
     /** Projects whose days are hidden in the left panel. */
     pub folded: HashSet<String>,
+    /** Projects that show their folders although another one is open. */
+    pub shown_projects: HashSet<String>,
+    /** Folders in the left panel that show their subfolders. */
+    pub unfolded: HashSet<PathBuf>,
+    pub project_order: ProjectOrder,
+    /** Photos that the user drags to a folder. */
+    pub carry: Option<crate::folders::Carry>,
     /** Scrolling with the middle button, and whether it ends after this frame. */
     pub gliding: Option<crate::library::Glide>,
     pub glide_ends: bool,
     /** A frame that the user draws around photos: where it starts in the list, and what was chosen before. */
-    pub frame_from: Option<(Pos2, BTreeSet<i64>)>,
+    pub frame_from: Option<crate::library::Lasso>,
     pub sel: BTreeSet<i64>,
     pub anchor: Option<i64>,
     pub cur: Option<i64>,
@@ -233,8 +265,8 @@ pub struct App {
     pub scroll_to: Option<i64>,
     pub wip: Option<EditState>,
     pub clip: Option<(String, i64, EditState)>,
-    batches: Vec<Vec<i64>>,
-    undone: Vec<Vec<i64>>,
+    batches: Vec<Step>,
+    undone: Vec<Step>,
     pub ui: Ui2,
     /** Photos in GPU memory. The last number says which objects are removed. */
     pub images: Vec<(i64, Level, Arc<GpuImage>, u64)>,
@@ -382,6 +414,11 @@ impl App {
         let advance = cat.setting("advance")?.as_deref() != Some("0");
         let folded = cat.setting("folded")?.unwrap_or_default();
         let folded = folded.lines().map(Into::into).collect();
+        let project_order = match cat.setting("project.order")?.as_deref() {
+            Some("newest") => ProjectOrder::Newest,
+            Some("name") => ProjectOrder::Name,
+            _ => ProjectOrder::Own,
+        };
         let widths = cat.setting("widths")?.unwrap_or_default();
         let mut widths = widths.split(' ').map(|w| w.parse().ok());
         let widths =
@@ -422,6 +459,10 @@ impl App {
             widths,
             settings: Default::default(),
             folded,
+            shown_projects: HashSet::new(),
+            unfolded: HashSet::new(),
+            project_order,
+            carry: None,
             gliding: None,
             glide_ends: false,
             frame_from: None,
@@ -590,6 +631,7 @@ impl App {
             Source::Edited => p.edited,
             Source::Project(t) => p.trip == *t,
             Source::Day(t, d) => p.trip == *t && p.day() == d,
+            Source::Folder(t, f) => p.trip == *t && crate::folders::is_in(&p.path, f),
         }
     }
     pub fn list(&self) -> Vec<i64> {
@@ -718,7 +760,7 @@ impl App {
             }
             return;
         }
-        let Some(ids) = (if forward {
+        let Some(step) = (if forward {
             self.undone.pop()
         } else {
             self.batches.pop()
@@ -728,6 +770,22 @@ impl App {
             } else {
                 "Nothing to undo"
             });
+        };
+        let ids = match step {
+            Step::Edits(v) => v,
+            Step::Moved(v) => {
+                let why = if forward { Sent::Redo } else { Sent::Undo };
+                if !self.send_goals(v.clone(), false, why) {
+                    // Another job runs now. Keep the step for later.
+                    let list = if forward {
+                        &mut self.undone
+                    } else {
+                        &mut self.batches
+                    };
+                    list.push(Step::Moved(v));
+                }
+                return;
+            }
         };
         let b = ids.iter().find_map(|i| {
             let h = self.history(*i);
@@ -757,10 +815,21 @@ impl App {
             plural(done.len())
         ));
         if forward {
-            self.batches.push(ids)
+            self.batches.push(Step::Edits(ids))
         } else {
-            self.undone.push(ids)
+            self.undone.push(Step::Edits(ids))
         }
+    }
+    /// A move of photos, as a step that the user can undo.
+    pub fn moved(&mut self, s: Step) {
+        self.batches.push(s);
+        self.undone.clear();
+    }
+    pub fn batch_push(&mut self, s: Step) {
+        self.batches.push(s);
+    }
+    pub fn undone_push(&mut self, s: Step) {
+        self.undone.push(s);
     }
     pub fn copy(&mut self) {
         let id = if self.mode == Mode::Edit {
@@ -814,7 +883,7 @@ impl App {
         if n == 0 {
             return self.say("These photos already have those edits");
         }
-        self.batches.push(done);
+        self.batches.push(Step::Edits(done));
         self.undone.clear();
         self.say(format!(
             "{label}: {}. Ctrl+Z in Library undoes all of it.",
@@ -1317,6 +1386,24 @@ impl App {
                     self.follow_progress(trip, done, total)
                 }
                 Msg::Followed(all) => self.followed(all),
+                Msg::Linked => {
+                    let r = self.reload();
+                    self.check(r);
+                }
+                Msg::Folders(link, v) => {
+                    let v: std::collections::BTreeSet<_> = v.into_iter().collect();
+                    if self.follow.folders.get(&link) != Some(&v) {
+                        self.follow.folders.insert(link, v);
+                        let r = self.arrange();
+                        self.check(r);
+                    }
+                }
+                Msg::Sent { r, copy, why } => {
+                    self.work.long_job = None;
+                    if let Some(r) = self.check(r) {
+                        self.sent(r, copy, why);
+                    }
+                }
                 Msg::Note(t) => self.say(t),
                 Msg::EditFiles(e) => self.say(format!("Edit files: {e}")),
                 Msg::Progress { done, total } => {
@@ -1329,6 +1416,8 @@ impl App {
                     if let Some((rep, back)) = self.check(r) {
                         let l = self.reload();
                         self.check(l);
+                        // New folders in the photos folder become projects that Tone follows.
+                        self.check_folders();
                         let mut t = format!("Added {}", plural(rep.added.len()));
                         if rep.duplicates > 0 {
                             t += &format!(". Skipped {} already in the library", rep.duplicates);
@@ -1391,6 +1480,15 @@ impl App {
                         t += &format!(". {} failed, first: {f}", failed.len());
                     }
                     self.say(t);
+                    // Photos that were exported to a project folder show up in it.
+                    if self
+                        .follow
+                        .links
+                        .iter()
+                        .any(|l| folder.starts_with(&l.folder))
+                    {
+                        self.follow_now();
+                    }
                     self.toast_folder = Some(folder).filter(|_| done > 0);
                 }
             }
@@ -1623,7 +1721,7 @@ impl App {
                         self.library()
                     }
                 }
-                Key::Escape if self.gliding.is_some() => {}
+                Key::Escape if self.gliding.is_some() || self.carry.is_some() => {}
                 Key::Escape => self.sel.clear(),
                 Key::O if crop => {
                     if m.shift {

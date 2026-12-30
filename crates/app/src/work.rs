@@ -80,6 +80,16 @@ pub enum Msg {
         done: usize,
         total: usize,
     },
+    /// The list of linked folders changed.
+    Linked,
+    /// All folders in a linked folder.
+    Folders(PathBuf, Vec<PathBuf>),
+    /// Photos were moved or copied.
+    Sent {
+        r: Result<photo_catalog::MoveReport>,
+        copy: bool,
+        why: Sent,
+    },
     /// Something that the user should know.
     Note(String),
     /// Edit files could not be written.
@@ -93,6 +103,13 @@ pub enum Msg {
         /// Where the files are.
         folder: PathBuf,
     },
+}
+/// Why photos move to other folders.
+pub enum Sent {
+    /// The user sends them to the folder with this name.
+    New(String),
+    Undo,
+    Redo,
 }
 /// Enough of a job to answer when it fails completely.
 enum JobId {
@@ -347,8 +364,26 @@ impl Workers {
             }
         });
     }
-    /// Checks linked folders in the background.
-    pub fn follow(&self, links: Vec<Link>) {
+    /// Runs work in the background that can send messages and be stopped.
+    pub fn run(
+        &self,
+        f: impl FnOnce(&std::path::Path, &AtomicBool, &dyn Fn(Msg)) + Send + 'static,
+    ) {
+        let (tx, ctx, db, stop) = (
+            self.tx.clone(),
+            self.ctx.clone(),
+            self.db.clone(),
+            self.stop.clone(),
+        );
+        thread::spawn(move || {
+            f(&db, &stop, &|m| {
+                let _ = tx.send(m);
+                ctx.request_repaint();
+            })
+        });
+    }
+    /// Checks the photos folder and the linked folders in the background.
+    pub fn follow(&self) {
         self.stop_follow.store(false, Ordering::Relaxed);
         let (tx, ctx, db, stop) = (
             self.tx.clone(),
@@ -359,6 +394,23 @@ impl Workers {
         let edits = self.edits.clone();
         thread::spawn(move || {
             let mut all = vec![];
+            // New folders in the photos folder show up as projects before their photos are read.
+            let links = Catalog::open(&db).and_then(|mut c| {
+                let before = c.links()?;
+                c.follow_home()?;
+                let mut now = c.links()?;
+                if now != before {
+                    let _ = tx.send(Msg::Linked);
+                    ctx.request_repaint();
+                }
+                // Names often start with a date, so this reads the newest first.
+                now.reverse();
+                Ok(now)
+            });
+            let links: Vec<Link> = links.unwrap_or_else(|e| {
+                all.push(("the photos folder".into(), Err(e)));
+                vec![]
+            });
             for l in links {
                 if stop.load(Ordering::Relaxed) {
                     break;
@@ -371,9 +423,15 @@ impl Workers {
                     })?;
                     let folder = edits.lock().unwrap().clone();
                     c.restore_edits(&folder, &r.added)?;
+                    let _ = tx.send(Msg::Folders(l.folder.clone(), r.folders.clone()));
                     Ok(r)
                 });
                 all.push((l.trip, r));
+            }
+            if !stop.load(Ordering::Relaxed)
+                && let Err(e) = Catalog::open(&db).and_then(|mut c| c.drop_gone())
+            {
+                all.push(("the photos folder".into(), Err(e)));
             }
             let _ = tx.send(Msg::Followed(all));
             ctx.request_repaint();

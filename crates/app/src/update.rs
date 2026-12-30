@@ -95,7 +95,9 @@ impl App {
         self.save("Edit");
         let place = match (self.mode, self.cur, &self.source) {
             (Mode::Edit, Some(id), _) => format!("photo {id}"),
-            (_, _, Source::Project(t) | Source::Day(t, _)) => format!("trip {t}"),
+            (_, _, Source::Project(t) | Source::Day(t, _) | Source::Folder(t, _)) => {
+                format!("trip {t}")
+            }
             _ => String::new(),
         };
         let r = self.cat.set_setting("resume", &place);

@@ -396,7 +396,7 @@ impl App {
                 f,
             );
             if n == 0 {
-                let s = self.r.output_size(&img, e, crop, Some(220));
+                let s = self.r.output_size(&img, e, crop, Some(320));
                 self.ui.hist = self
                     .r
                     .render_to_bytes(
@@ -410,7 +410,7 @@ impl App {
                         false,
                     )
                     .ok()
-                    .map(|b| histogram(&b));
+                    .map(|b| crate::hist::Hist::of(&b));
             }
             pane.key = Some(key);
         }
@@ -1431,15 +1431,6 @@ fn badge(ui: &Ui, at: Pos2, a: Align2, t: &str) {
         .rect_filled(r, 7.0, Color32::from_black_alpha(150));
     ui.painter()
         .galley(r.min + vec2(7.0, 3.0), g, Color32::WHITE);
-}
-fn histogram(b: &[u8]) -> Vec<[u32; 3]> {
-    let mut h = vec![[0; 3]; 128];
-    for p in b.as_chunks::<4>().0.iter().filter(|p| p[3] > 0) {
-        for c in 0..3 {
-            h[p[c] as usize / 2][c] += 1;
-        }
-    }
-    h
 }
 fn to_hsl([r, g, b]: [f32; 3]) -> [f32; 3] {
     let (a, c) = (r.max(g).max(b), r.min(g).min(b));

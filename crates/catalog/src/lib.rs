@@ -1,9 +1,13 @@
 //! The library file: photos, ratings, edit history, thumbnails and presets, in one SQLite database.
 //! Original photos are read and copied, never changed.
+mod home;
 mod links;
+mod moves;
 mod projects;
 mod sidecar;
+pub use home::{Role, role};
 pub use links::{Link, SyncReport};
+pub use moves::{Goal, MoveReport};
 pub use projects::Project;
 
 use anyhow::{Context, Result};
@@ -74,6 +78,8 @@ pub enum Placement {
     InPlace,
     /** Copy to the folder of the project in this folder. */
     CopyTo(PathBuf),
+    /// Copies into exactly this folder.
+    Into(PathBuf),
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ImportReport {
@@ -139,6 +145,11 @@ impl Catalog {
         // Files in linked folders that the user took out of the library.
         db.execute(
             "CREATE TABLE IF NOT EXISTS hidden(path TEXT PRIMARY KEY)",
+            [],
+        )?;
+        // Icons that the user chose for folders on disk.
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS folder_mark(path TEXT PRIMARY KEY, mark TEXT NOT NULL, colour INTEGER NOT NULL)",
             [],
         )?;
         Self::prepare_edit_files(&db)?;
@@ -334,10 +345,7 @@ impl Catalog {
         mut progress: impl FnMut(usize, usize),
     ) -> Result<ImportReport> {
         let mut rep = ImportReport::default();
-        let dir = match place {
-            Placement::InPlace => None,
-            Placement::CopyTo(root) => Some(self.project_folder(root, trip)?),
-        };
+        let mut dir = None;
         let total = files.len();
         progress(0, total);
         for (n, block) in files.chunks(32).enumerate() {
@@ -357,6 +365,13 @@ impl Catalog {
                         }
                     }
                 }
+            }
+            if dir.is_none() && !fresh.is_empty() {
+                dir = match place {
+                    Placement::InPlace => None,
+                    Placement::CopyTo(root) => Some(self.make_import_folder(root, trip)?),
+                    Placement::Into(dir) => Some(dir.clone()),
+                };
             }
             let ready: Vec<_> = fresh
                 .par_iter()
@@ -457,19 +472,27 @@ fn file_name(p: &Path) -> String {
 }
 /// All supported photos in a folder and its subfolders, sorted by path.
 pub fn scan(folder: &Path) -> Vec<PathBuf> {
-    let (mut out, mut todo) = (vec![], vec![folder.to_path_buf()]);
+    walk(folder).0
+}
+/// The photos and the folders in a folder, at any depth. Both are sorted.
+pub fn walk(folder: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut out, mut dirs, mut todo) = (vec![], vec![], vec![folder.to_path_buf()]);
     while let Some(d) = todo.pop() {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
             let Ok(t) = e.file_type() else { continue };
             if t.is_dir() {
-                todo.push(e.path())
+                if !home::skipped(&e.path()) {
+                    todo.push(e.path());
+                    dirs.push(e.path());
+                }
             } else if photo_decode::is_supported(&e.path()) {
                 out.push(e.path())
             }
         }
     }
     out.sort();
-    out
+    dirs.sort();
+    (out, dirs)
 }
 /// Makes text safe as one Windows folder or file name.
 pub fn safe_name(s: &str) -> String {
@@ -581,13 +604,13 @@ mod tests {
             )
             .unwrap();
         assert_eq!((r2.added.len(), r2.duplicates), (0, 2));
-        assert!(lib.join("Trip- 1/a.jpg").exists() && from.join("a.jpg").exists());
+        assert!(lib.join("Trip- 1/Raw/a.jpg").exists() && from.join("a.jpg").exists());
         let p = c.photos().unwrap();
         assert_eq!((p.len(), p[0].width), (2, 60));
         assert!(c.thumb(p[0].id).unwrap().is_some());
         c.forget(&r.added).unwrap();
         assert!(c.photos().unwrap().is_empty() && c.thumb(p[0].id).unwrap().is_none());
-        assert!(lib.join("Trip- 1/a.jpg").exists());
+        assert!(lib.join("Trip- 1/Raw/a.jpg").exists());
     }
     #[test]
     fn history_survives_reopen() {

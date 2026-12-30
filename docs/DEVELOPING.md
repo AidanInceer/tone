@@ -29,7 +29,7 @@ GitHub tests and builds every change on all three systems (`.github/workflows/bu
 | `core` | Edit parameters, branching history, curves, crop geometry. No files, GPU or UI. |
 | `decode` | Reads RAW, JPEG, PNG, TIFF and WebP. Hides the RAW library. |
 | `render` | The GPU edit pipeline (`edit.wgsl`). |
-| `catalog` | The library database, import, projects and linked folders. |
+| `catalog` | The library database, import, projects, linked folders, the photos folder (`home.rs`) and moving files (`moves.rs`). |
 | `fill` | Removes objects: finds matching texture in the same photo, or uses the model in `ai`. |
 | `ai` | Runs the AI models on this PC: noise reduction and object removal. |
 | `lens` | Lens profiles, and measuring of colour fringes. |

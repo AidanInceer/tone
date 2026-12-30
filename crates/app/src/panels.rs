@@ -690,45 +690,7 @@ impl App {
         );
         let r = r.shrink2(vec2(5.0, 4.0));
         if let Some(h) = &self.ui.hist {
-            let mut all: Vec<u32> = h.iter().flatten().copied().collect();
-            all.sort_unstable();
-            let top = all[all.len() - 6].max(1) as f32;
-            let dark = ui.visuals().dark_mode;
-            let y = |v: u32| r.bottom() - (v as f32 / top).min(1.0) * (r.height() - 4.0);
-            let w = r.width() / 127.0;
-            for (i, v) in h.iter().enumerate() {
-                let x = r.left() + i as f32 * w;
-                let mut e: Vec<(f32, usize)> = (0..3).map(|c| (y(v[c]), c)).collect();
-                e.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let mut on = [false; 3];
-                for k in 0..3 {
-                    on[e[k].1] = true;
-                    let to = if k < 2 { e[k + 1].0 } else { r.bottom() };
-                    if to - e[k].0 < 0.2 {
-                        continue;
-                    }
-                    let f = |c: usize| {
-                        if dark {
-                            if on[c] { [190u8, 160, 200][c] } else { 45 }
-                        } else if on[c] {
-                            235
-                        } else {
-                            [120u8, 130, 110][c]
-                        }
-                    };
-                    let all = on == [true; 3];
-                    let col = if all {
-                        Color32::from_gray(if dark { 170 } else { 130 })
-                    } else {
-                        Color32::from_rgb(f(0), f(1), f(2))
-                    };
-                    q.rect_filled(
-                        Rect::from_min_max(pos2(x, e[k].0), pos2(x + w + 0.4, to)),
-                        0.0,
-                        col,
-                    );
-                }
-            }
+            h.draw(&q, r, ui.visuals().dark_mode);
         }
         for (bit, x, t) in [
             (2, r.left() + 12.0, "Show clipped shadows (J)"),
@@ -1004,7 +966,7 @@ impl App {
                     ],
                 );
                 let t = a.ui.curve;
-                let x = curve_editor(ui, t, d.e, a.ui.hist.as_deref());
+                let x = curve_editor(ui, t, d.e, a.ui.hist.as_ref());
                 d.note(x, |e| {
                     if t == 0 {
                         return "Curve regions".into();

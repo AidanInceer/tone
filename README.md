@@ -2,7 +2,7 @@
 
 # Tone
 
-**Sort, edit and share your photos, all on your own computer.** Tone is a free photo library and RAW editor for Windows, Mac and Linux. There is no account and no subscription. Your photos never leave your computer, and Tone never changes your originals.
+**Sort, edit and share your photos, all on your own computer.** Tone is a free photo library and RAW editor for Windows, Mac and Linux. There is no account and no subscription. Your photos never leave your computer, and Tone never changes the photos themselves.
 
 ![Editing a photo in Tone](docs/images/edit.jpg)
 
@@ -55,6 +55,16 @@ You see a warning because Tone is new and not signed yet. Tone is made and used 
 
 Press `?` to see all shortcuts. On a Mac, use `Cmd` instead of `Ctrl`.
 
+### Photos that are already in folders
+
+Do you have one folder with a folder for each trip? Choose it with **Add photos**, **Choose photos folder**. Each trip becomes a project, and you see its subfolders in the left panel.
+
+- **Move photos:** select them and drag them to a folder. Hold `Ctrl` to copy them instead. You can also right-click and choose **Move to folder**. `Ctrl+Z` puts moved photos back.
+- **Raw and Edits:** each new project starts with these two folders, for the photos from your camera and the finished ones. For a trip that you already have, right-click it to add them.
+- **More folders:** click the plus on a project. Right-click a folder to change its name or icon, or to export photos into it.
+
+Tone and your disk stay the same: a photo that you move in Tone also moves on your computer, and changes from outside Tone show up by themselves. Edits and stars stay with the photo.
+
 ## AI tools (optional)
 
 Tone works without AI. If you want more, you can add free AI models. They run on your own computer, so your photos stay private.
@@ -87,7 +97,7 @@ Choose from nine themes in **Settings**, **Themes**, or let Tone follow the ligh
 
 ## Good to know
 
-- **Your edits are safe.** Tone keeps them in its own library, with a second copy in the `Tone` folder in your user folder. Your original photos stay as they are.
+- **Your edits are safe.** Tone keeps them in its own library, with a second copy in the `Tone` folder in your user folder. The photo files themselves do not change.
 - **To update,** download the new version and replace the old one. Your library stays.
 - **Removing** a photo or project from Tone does not delete the photo files.
 

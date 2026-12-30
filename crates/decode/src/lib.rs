@@ -1,8 +1,10 @@
 //! Reads photo files. RAW libraries stay behind this module so they can be replaced.
 mod cloud;
+mod files;
 mod raw;
 use anyhow::{Context, Result, anyhow};
 pub use cloud::{is_online_only, is_removable, shell_thumbnail};
+pub use files::{copy_new, move_new};
 use half::f16;
 use image::{
     DynamicImage, ImageDecoder, ImageReader, RgbImage, imageops::FilterType, metadata::Orientation,

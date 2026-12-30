@@ -1122,6 +1122,352 @@ fn compare() -> Vec<Do> {
     ]);
     v
 }
+/// Speed with a photos folder of the size that a real one has.
+fn big() -> Vec<Do> {
+    use Do::*;
+    fn start(a: &mut App) {
+        a.shots.times.clear();
+        a.shots.mark = Some(Instant::now());
+    }
+    fn time(a: &mut App, what: &str) {
+        let s = a.shots.mark.unwrap().elapsed().as_secs_f32();
+        let mut v = a.shots.times.clone();
+        v.sort_by(f32::total_cmp);
+        let at = |k: f32| {
+            v.get(((v.len() as f32 - 1.0) * k) as usize)
+                .copied()
+                .unwrap_or(0.0)
+                * 1e3
+        };
+        let t = format!(
+            "{what}: {s:.2} s, {} photos, frame {:.2} ms, slowest 1 in 100 {:.2} ms, slowest {:.0} ms",
+            a.photos.len(),
+            at(0.5),
+            at(0.99),
+            at(1.0)
+        );
+        a.shots.log.push(t);
+    }
+    vec![
+        Call("use", |a| {
+            let d: PathBuf = std::env::var_os("PHOTO_HOME").map(PathBuf::from).unwrap();
+            a.set_view(View::Days);
+            if a.home().is_none() {
+                a.cat.set_home(&d).unwrap();
+                a.set_project_order(ProjectOrder::Newest);
+            }
+            start(a);
+            a.follow_now();
+        }),
+        Settle,
+        Call("read", |a| time(a, "check of the whole folder")),
+        Call("all", |a| {
+            a.source = Source::All;
+            start(a);
+        }),
+        Wait(120),
+        Call("still", |a| {
+            time(a, "all photos, standing still");
+            start(a);
+        }),
+        Scroll(200),
+        Call("scrolled", |a| {
+            time(a, "all photos, scrolling");
+            let t = Instant::now();
+            a.reload().unwrap();
+            let t = t.elapsed().as_secs_f32() * 1e3;
+            a.shots
+                .log
+                .push(format!("load the library again: {t:.0} ms"));
+            let p = a
+                .projects
+                .iter()
+                .find(|e| e.tree.len() > 1)
+                .unwrap()
+                .clone();
+            let q = a
+                .projects
+                .iter()
+                .find(|e| e.look.name != p.look.name && e.tree.len() > 1)
+                .unwrap()
+                .clone();
+            a.source = Source::Folder(p.look.name.clone(), p.tree[1].path.clone());
+            a.sel = a.list().into_iter().take(500).collect();
+            let to = crate::folders::Place {
+                folder: q.tree[0].path.clone(),
+                trip: q.look.name.clone(),
+                name: "there".into(),
+            };
+            let ids = a.targets();
+            a.shots.log.push(format!("sends {}", ids.len()));
+            start(a);
+            a.send(ids, to, false);
+        }),
+        Settle,
+        Call("moved", |a| {
+            time(a, "move 500 photos, with 0.1 s of waiting");
+            start(a);
+            a.undo(false);
+        }),
+        Settle,
+        Call("back", |a| time(a, "undo that")),
+        Shot("big"),
+        Quit,
+    ]
+}
+/// The photos folder: the tree, dragging photos to folders, undo and the dialogs. PHOTO_HOME is the folder.
+fn home() -> Vec<Do> {
+    use Do::*;
+    fn note(a: &mut App, what: &str) {
+        let root = a.home().unwrap_or_default();
+        let mut t = format!("{what}: selected {}", a.sel.len());
+        for e in a
+            .projects
+            .iter()
+            .filter(|e| e.look.name.contains("Japan") || e.look.name.contains("Spain"))
+        {
+            t += &format!("; {} {}", e.look.name, e.count);
+            for n in &e.tree {
+                let on_disk = photo_catalog::scan(&n.path).len();
+                t += &format!(", {} {}/{on_disk}", n.name, n.count);
+            }
+        }
+        let missing = a.photos.iter().filter(|p| !p.path.is_file()).count();
+        t += &format!(
+            "; files gone {missing}, all {}",
+            photo_catalog::scan(&root).len()
+        );
+        a.shots.log.push(t);
+    }
+    vec![
+        Call("welcome", |_| {}),
+        Wait(10),
+        Shot("a-welcome"),
+        Call("ask", |a| {
+            a.ask_home();
+            if let Some(Dialog::Home(f)) = &mut a.dialog {
+                let d = std::env::var_os("PHOTO_HOME").unwrap();
+                let ctx = a.ctx.clone();
+                f.look(PathBuf::from(d).components().collect(), &ctx);
+            }
+        }),
+        Wait(30),
+        Shot("b-choose"),
+        Call("use", |a| {
+            let d: PathBuf = std::env::var_os("PHOTO_HOME").map(PathBuf::from).unwrap();
+            a.cat.set_home(&d).unwrap();
+            a.dialog = None;
+            a.widths[0] = 250.0;
+            a.set_view(View::Days);
+            a.set_project_order(ProjectOrder::Newest);
+            a.follow_now();
+        }),
+        Wait(30),
+        Settle,
+        Call("raw", |a| {
+            let f = a.home().unwrap().join("26-10 - Japan").join("raw");
+            a.source = Source::Folder("26-10 - Japan".into(), f);
+            note(a, "start");
+        }),
+        Settle,
+        Shot("c-tree"),
+        Call("rate", |a| {
+            a.sel = a.list().into_iter().take(3).collect();
+            a.rate(4);
+        }),
+        Wait(10),
+        // Three selected photos to "people", in the same project.
+        Hold(at(330.0, 170.0), at(120.0, 433.0)),
+        Shot("d-dragging"),
+        Release(at(120.0, 433.0)),
+        Settle,
+        Call("moved", |a| note(a, "moved 3 to people")),
+        Shot("e-moved"),
+        Call("undo", |a| a.undo(false)),
+        Settle,
+        Call("undone", |a| note(a, "undone")),
+        Call("redo", |a| a.undo(true)),
+        Settle,
+        Call("redone", |a| note(a, "redone")),
+        Call("undo", |a| a.undo(false)),
+        Settle,
+        // One photo that is not selected: a frame that becomes a drag in the left panel.
+        Call("none", |a| a.sel.clear()),
+        Wait(3),
+        Hold(at(440.0, 420.0), at(1000.0, 600.0)),
+        Shot("f-frame"),
+        Release(at(1000.0, 600.0)),
+        Wait(3),
+        Call("framed", |a| note(a, "after a frame")),
+        Call("none", |a| a.sel.clear()),
+        Hold(at(440.0, 400.0), at(120.0, 654.0)),
+        Wait(60),
+        Shot("g-spring"),
+        Release(at(120.0, 654.0)),
+        Settle,
+        Call("one", |a| note(a, "one photo to the project below")),
+        Shot("h-one"),
+        Call("undo", |a| a.undo(false)),
+        Settle,
+        Call("send", |a| {
+            a.sel = a.list().into_iter().take(5).collect();
+            let ids = a.targets();
+            a.ask_send(ids, true);
+        }),
+        Wait(10),
+        Shot("i-send"),
+        Call("copy", |a| {
+            a.dialog = None;
+            let d = a.home().unwrap().join("26-08 - Spain").join("EDITS");
+            let to = crate::folders::Place {
+                folder: d,
+                trip: "26-08 - Spain".into(),
+                name: "EDITS".into(),
+            };
+            let ids = a.targets();
+            a.send(ids, to, true);
+        }),
+        Settle,
+        Call("copied", |a| note(a, "copied 5 to Spain, EDITS")),
+        Call("folder", |a| {
+            let d = a.home().unwrap().join("26-10 - Japan");
+            a.folder_act(Some(crate::folders::FolderAct::New(d)));
+        }),
+        Wait(10),
+        Shot("j-new-folder"),
+        Call("rename", |a| {
+            a.dialog = None;
+            let d = a.home().unwrap().join("26-10 - Japan");
+            a.cat.create_folder(&d, "For Mum").unwrap();
+            a.rename_folder(&d.join("raw"), "RAW files").unwrap();
+            let mut p = a.project("26-10 - Japan").unwrap().look.clone();
+            p.name = "26-10 - Japan and Korea".into();
+            assert!(a.change_project("26-10 - Japan", p));
+            a.follow_now();
+        }),
+        Wait(10),
+        Settle,
+        Call("renamed", |a| note(a, "renamed folder and project")),
+        Shot("k-renamed"),
+        Call("empty", |a| {
+            let d = a.home().unwrap().join("26-10 - Japan and Korea");
+            a.source = Source::Folder("26-10 - Japan and Korea".into(), d.join("For Mum"));
+            a.widths[0] = 210.0;
+            a.sel.clear();
+        }),
+        Wait(12),
+        Shot("l-empty-narrow"),
+        Call("light", |a| {
+            a.ctx.set_theme(Theme::Light);
+            a.source = Source::Project("21-12 - Barcelona".into());
+            a.widths[0] = 280.0;
+            let d = a
+                .home()
+                .unwrap()
+                .join("21-12 - Barcelona")
+                .join("RAW Photos");
+            a.unfolded.insert(d);
+            a.unfolded.insert("dates of 21-12 - Barcelona".into());
+        }),
+        Settle,
+        Shot("m-light"),
+        Call("menu", |a| a.source = Source::All),
+        Wait(3),
+        Click(at(247.0, 257.0)),
+        Wait(10),
+        Shot("n-menu"),
+        Key(egui::Key::Escape, Modifiers::NONE),
+        Call("files", |a| {
+            a.dialog = Some(Dialog::Settings);
+            a.settings.page = crate::settings::Page::Files;
+        }),
+        Wait(40),
+        Shot("o-settings"),
+        Call("add", |a| {
+            a.dialog = None;
+            a.source = Source::Project("22-07 - Istanbul".into());
+            Dialog::add(a);
+        }),
+        Wait(40),
+        Shot("p-add"),
+        Call("right", |a| {
+            a.dialog = None;
+            a.ctx.set_theme(Theme::Dark);
+        }),
+        Wait(10),
+        Right(at(120.0, 385.0)),
+        Wait(30),
+        Shot("q-project-menu"),
+        Key(egui::Key::Escape, Modifiers::NONE),
+        Call("new project", |a| {
+            let ok = a.new_project(photo_catalog::Project {
+                name: "27-01 - Norway".into(),
+                ..Default::default()
+            });
+            let v = photo_catalog::walk(&a.home().unwrap().join("27-01 - Norway")).1;
+            a.shots.log.push(format!("new project {ok}: {v:?}"));
+            a.add_basics("22-07 - Istanbul");
+            let f = a
+                .home()
+                .unwrap()
+                .join("26-10 - Japan and Korea")
+                .join("people");
+            a.cat.set_folder_mark(&f, "person", 7).unwrap();
+            a.source = Source::Project("26-10 - Japan and Korea".into());
+            a.reload().unwrap();
+        }),
+        Wait(10),
+        Settle,
+        Hover(at(120.0, 340.0)),
+        Wait(40),
+        Shot("r-roles"),
+        Call("edit folder", |a| {
+            let f = a
+                .home()
+                .unwrap()
+                .join("26-10 - Japan and Korea")
+                .join("people");
+            a.folder_act(Some(crate::folders::FolderAct::Rename(f)));
+        }),
+        Wait(40),
+        Shot("s-edit-folder"),
+        Call("ask project", |a| {
+            a.dialog = None;
+            a.ask_new_project();
+        }),
+        Wait(40),
+        Shot("t-new-project"),
+        Call("export", |a| {
+            a.dialog = None;
+            a.sel = a.list().into_iter().take(2).collect();
+            Dialog::export(a);
+        }),
+        Wait(40),
+        Shot("u-export"),
+        Call("import", |a| {
+            a.dialog = None;
+            a.sel.clear();
+            let s = PathBuf::from(std::env::var_os("PHOTO_HOME").unwrap()).join("../card");
+            let sets = vec![
+                ("28-01 - Alps".to_string(), vec![s.join("x1.jpg")]),
+                ("26-08 - Spain".to_string(), vec![s.join("x2.jpg")]),
+            ];
+            let root = a.projects_root();
+            a.work.import(sets, photo_catalog::Placement::CopyTo(root));
+        }),
+        Wait(10),
+        Settle,
+        Call("imported", |a| {
+            note(a, "imported");
+            let v = a.photos.iter().filter(|p| p.name().starts_with('x'));
+            let v: Vec<_> = v
+                .map(|p| format!("{} in {}", p.path.display(), p.trip))
+                .collect();
+            a.shots.log.push(v.join("; "));
+        }),
+        Quit,
+    ]
+}
 /// The left panel and scrolling, with a copy of a real library.
 fn lists() -> Vec<Do> {
     use Do::*;
@@ -1997,6 +2343,12 @@ pub fn run(a: &mut App, ctx: &Context) {
             compare()
         } else if std::env::var_os("PHOTO_LISTS").is_some() {
             lists()
+        } else if std::env::var_os("PHOTO_HOME").is_some() {
+            if std::env::var_os("PHOTO_BIG").is_some() {
+                big()
+            } else {
+                home()
+            }
         } else if std::env::var_os("PHOTO_NOISE").is_some() {
             noise()
         } else if std::env::var_os("PHOTO_TOUR").is_some() {

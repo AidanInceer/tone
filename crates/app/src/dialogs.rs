@@ -2,7 +2,7 @@
 use crate::{
     app::*,
     marks,
-    theme::{Icon, bold, icon, pal},
+    theme::{Icon, bold, pal},
     widgets::*,
     work::ExportItem,
 };
@@ -55,6 +55,21 @@ pub enum Dialog {
         text: String,
     },
     Keys,
+    /// Makes or renames a folder on disk.
+    Folder {
+        job: crate::folders::FolderJob,
+        text: String,
+        /** The icon and its colour. */
+        mark: (String, u8),
+    },
+    /// Moves or copies photos to a folder from a list.
+    Send {
+        ids: Vec<i64>,
+        copy: bool,
+        find: String,
+        places: Vec<(crate::folders::Place, usize)>,
+    },
+    Home(crate::folders::HomeForm),
 }
 fn pictures() -> PathBuf {
     crate::system::home().join("Pictures")
@@ -397,7 +412,17 @@ impl App {
                             }
                         });
                 });
-                field(ui, "Folder", |ui| folder_row(ui, folder));
+                field(ui, "Folder", |ui| {
+                    folder_row(ui, folder);
+                    // Finished photos usually go to the folder for them in the same project.
+                    let Some((name, f)) = self.edits_folder(ids) else {
+                        return;
+                    };
+                    let f = f.to_string_lossy().to_string();
+                    if *folder != f && line_button(ui, &format!("Use {name}")).hint(&f).clicked() {
+                        *folder = f;
+                    }
+                });
                 field(ui, "File name", |ui| {
                     ui.add(TextEdit::singleline(&mut set.template).desired_width(f32::INFINITY));
                     ui.horizontal(|ui| {
@@ -555,6 +580,14 @@ impl App {
                 !(ok || no)
             }
             Dialog::Settings => self.settings_body(ui),
+            Dialog::Folder { job, text, mark } => self.folder_dialog(ui, job, text, mark),
+            Dialog::Home(f) => self.home_dialog(ui, f),
+            Dialog::Send {
+                ids,
+                copy,
+                find,
+                places,
+            } => self.send_dialog(ui, ids, copy, find, places),
             Dialog::RemoveProject(name) => {
                 title(ui, "Remove this project?");
                 let ids: Vec<i64> = self
@@ -593,60 +626,34 @@ impl App {
                     let t = TextEdit::singleline(&mut new.name);
                     ui.add(t.desired_width(f32::INFINITY).char_limit(80));
                 });
-                let p = pal(ui);
-                // Choices in a row. Each has a box, a drawing and a name for screen readers.
-                let pick = |ui: &mut Ui, size: Vec2, on: bool, t: &str| {
-                    let (r, s) = ui.allocate_exact_size(size, Sense::click());
-                    s.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, t));
-                    if on || s.hovered() {
-                        let c = if on { p.ink } else { p.track };
-                        let line = Stroke::new(1.5, c);
-                        ui.painter().rect_stroke(r, 7.0, line, StrokeKind::Inside);
-                    }
-                    (r, s.hint(t).clicked())
+                let real = self.project(old).is_some_and(|e| self.at_home(e));
+                let text = if old.is_empty() {
+                    let root = self.projects_root();
+                    let root = root.display();
+                    format!(
+                        "Tone makes a folder with this name in {root}, with Raw and Edits in it."
+                    )
+                } else if real && new.name.trim() != old {
+                    "The folder on disk gets this name too.".into()
+                } else {
+                    String::new()
                 };
+                if !text.is_empty() {
+                    field(ui, "", |ui| {
+                        ui.label(RichText::new(text).weak().size(11.5));
+                    });
+                }
                 field(ui, "Icon", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                        let (r, hit) =
-                            pick(ui, Vec2::splat(34.0), new.mark.is_empty(), "Use a photo");
-                        icon(ui.painter(), r.shrink(9.0), Icon::One, p.dim);
-                        if hit {
-                            new.mark.clear();
-                        }
-                        for (name, _) in marks::ICONS {
-                            let (r, hit) = pick(ui, Vec2::splat(34.0), new.mark == name, name);
-                            marks::mark(ui, r.shrink(4.0), name, new.colour);
-                            if hit {
-                                new.mark = name.into();
-                            }
-                        }
-                    });
-                });
-                let has_icon = !new.mark.is_empty() && !new.mark.starts_with("flag:");
-                field(ui, "Colour", |ui| {
-                    ui.add_enabled_ui(has_icon, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            for (i, c) in marks::COLOURS.into_iter().enumerate() {
-                                let on = has_icon && new.colour as usize == i;
-                                let (r, hit) =
-                                    pick(ui, Vec2::splat(28.0), on, &format!("Colour {}", i + 1));
-                                let c = if has_icon { c } else { c.gamma_multiply(0.35) };
-                                ui.painter().circle_filled(r.center(), 8.5, c);
-                                if hit {
-                                    new.colour = i as u8;
-                                }
-                            }
-                        });
-                    });
+                    let none = (Icon::One, "Use a photo");
+                    marks::picker(ui, &mut new.mark, &mut new.colour, none);
                 });
                 field(ui, "Flag", |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
                         for (code, name, _) in marks::FLAGS {
                             let id = format!("flag:{code}");
-                            let (r, hit) = pick(ui, vec2(37.0, 28.0), new.mark == id, name);
+                            let (r, hit) =
+                                marks::choice(ui, vec2(37.0, 28.0), new.mark == id, name);
                             marks::flag(ui, r.shrink(5.0), code);
                             if hit {
                                 new.mark = id;
@@ -749,6 +756,8 @@ impl App {
                             ("Choose what to paste", "Ctrl+Shift+V"),
                             ("Select all", "Ctrl+A"),
                             ("Select many", "drag a frame"),
+                            ("Move to a folder", "drag selected"),
+                            ("Copy to a folder", "Ctrl+drag"),
                             ("Remove from the library", "Del"),
                             ("Reset all edits", "Ctrl+Shift+R"),
                         ],

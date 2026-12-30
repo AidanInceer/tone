@@ -1,8 +1,9 @@
 //! Marks for projects: icons with a colour, and simple country flags. All are drawn, so no image files are needed.
 use crate::theme::{Icon, icon, pal};
+use crate::widgets::Hint;
 use eframe::egui::*;
 
-pub const ICONS: [(&str, Icon); 16] = [
+pub const ICONS: [(&str, Icon); 20] = [
     ("camera", Icon::Camera),
     ("heart", Icon::Heart),
     ("star", Icon::Star),
@@ -19,6 +20,10 @@ pub const ICONS: [(&str, Icon); 16] = [
     ("cup", Icon::Cup),
     ("flag", Icon::Flag),
     ("folder", Icon::Folder),
+    ("edits", Icon::Sliders),
+    ("film", Icon::Film),
+    ("spark", Icon::Spark),
+    ("picture", Icon::One),
 ];
 /// Colours of project icons. They fit both themes.
 pub const COLOURS: [Color32; 8] = [
@@ -312,6 +317,62 @@ pub fn mark(ui: &Ui, r: Rect, mark: &str, colour: u8) -> bool {
     let q = Rect::from_center_size(r.center(), r.size() * 0.58);
     icon(ui.painter(), q, *i, Color32::WHITE);
     true
+}
+
+/// The icon of a folder that the user did not change: a camera where a project starts, and sliders for the
+/// finished photos.
+pub fn usual(name: &str) -> Option<(&'static str, u8)> {
+    match photo_catalog::role(name) {
+        photo_catalog::Role::Start => Some(("camera", 6)),
+        photo_catalog::Role::End => Some(("edits", 2)),
+        photo_catalog::Role::Other => None,
+    }
+}
+/// Lets the user choose an icon and its colour. `none` is the choice for no icon.
+pub fn picker(ui: &mut Ui, mark: &mut String, colour: &mut u8, none: (Icon, &str)) {
+    let p = pal(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        let (r, hit) = choice(ui, Vec2::splat(34.0), mark.is_empty(), none.1);
+        icon(ui.painter(), r.shrink(9.0), none.0, p.dim);
+        if hit {
+            mark.clear();
+        }
+        for (name, _) in ICONS {
+            let (r, hit) = choice(ui, Vec2::splat(34.0), *mark == name, name);
+            self::mark(ui, r.shrink(4.0), name, *colour);
+            if hit {
+                *mark = name.into();
+            }
+        }
+    });
+    ui.add_space(6.0);
+    let on = !mark.is_empty() && !mark.starts_with("flag:");
+    ui.add_enabled_ui(on, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (i, c) in COLOURS.into_iter().enumerate() {
+                let now = on && *colour as usize == i;
+                let (r, hit) = choice(ui, Vec2::splat(28.0), now, &format!("Colour {}", i + 1));
+                let c = if on { c } else { c.gamma_multiply(0.35) };
+                ui.painter().circle_filled(r.center(), 8.5, c);
+                if hit {
+                    *colour = i as u8;
+                }
+            }
+        });
+    });
+}
+/// One choice in a row: a box, room for a drawing and a name for screen readers.
+pub fn choice(ui: &mut Ui, size: Vec2, on: bool, t: &str) -> (Rect, bool) {
+    let p = pal(ui);
+    let (r, s) = ui.allocate_exact_size(size, Sense::click());
+    s.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, t));
+    if on || s.hovered() {
+        let line = Stroke::new(1.5, if on { p.ink } else { p.track });
+        ui.painter().rect_stroke(r, 7.0, line, StrokeKind::Inside);
+    }
+    (r, s.hint(t).clicked())
 }
 
 #[cfg(test)]

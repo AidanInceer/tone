@@ -3,6 +3,7 @@ use crate::{
     app::*,
     bar::{label_list, square, wheel},
     dialogs::Dialog,
+    folders::is_in,
     layout,
     marks::{LABELS, star},
     projects::line,
@@ -53,6 +54,15 @@ pub struct Glide {
 fn glide_speed(d: f32) -> f32 {
     let far = (d.abs() - 10.0).max(0.0);
     d.signum() * far.powf(1.5) * 1.8
+}
+/// A frame that the user draws around photos.
+pub struct Lasso {
+    /// Where it starts in the list.
+    from: Pos2,
+    /// What was chosen before.
+    before: BTreeSet<i64>,
+    /// The photo below the start. If the user goes on to the left panel, this one is dragged there.
+    on: Option<i64>,
 }
 pub fn frame(ui: &Ui, fill: Color32, m: Margin) -> Frame {
     let _ = ui;
@@ -166,6 +176,9 @@ impl App {
             ui.spacing_mut().item_spacing.x = 6.0;
             if let Source::Project(t) = self.source.clone() {
                 self.project_options(ui, &t);
+            }
+            if let Source::Folder(t, f) = self.source.clone() {
+                self.folder_options(ui, &t, &f);
             }
             if self.source == Source::Rejected {
                 let ids = self.list();
@@ -287,20 +300,39 @@ impl App {
             if solid_button(ui, "Add photos", true).clicked() {
                 Dialog::add(self);
             }
+            ui.add_space(8.0);
+            let tip =
+                "For photos that are already sorted into folders. Each folder becomes a project.";
+            if line_button(ui, "Choose photos folder").hint(tip).clicked() {
+                self.ask_home();
+            }
         });
     }
     pub fn library_view(&mut self, ui: &mut Ui) {
         let p = pal(ui);
         self.bar_panel(ui);
+        self.before_carry();
         let mut open = self.left;
         Panel::left("side")
             .resizable(false)
             .exact_size(self.widths[0])
-            .frame(frame(ui, p.base, Margin::symmetric(10, 10)))
+            .frame(frame(
+                ui,
+                p.base,
+                Margin {
+                    left: 10,
+                    right: 2,
+                    top: 10,
+                    bottom: 10,
+                },
+            ))
             .show_collapsible(ui, &mut open, |ui| {
-                ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .show(ui, |ui| self.sidebar(ui));
+                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    self.carry_scroll(ui);
+                    // The scroll bar has a lane of its own at the edge.
+                    ui.set_max_width(ui.available_width() - 8.0);
+                    self.sidebar(ui)
+                });
             });
         let area = ui.available_rect_before_wrap();
         CentralPanel::default()
@@ -327,6 +359,10 @@ impl App {
                     Source::Edited => "Edited".into(),
                     Source::Project(t) => t.clone(),
                     Source::Day(t, d) => format!("{t}, {}", day_title(d)),
+                    Source::Folder(t, f) => {
+                        let n = f.file_name().unwrap_or_default().to_string_lossy();
+                        format!("{t}, {n}")
+                    }
                 };
                 self.title_row(ui, &title, folders);
                 ui.add_space(6.0);
@@ -337,6 +373,7 @@ impl App {
                 }
             });
         self.panel_edge(ui, area, true);
+        self.end_carry(ui);
     }
     /// Fast scrolling: hold the middle button and move the mouse, or click it once and move.
     /// `top` is the place of the list now. It returns the new place while the user scrolls.
@@ -430,6 +467,9 @@ impl App {
                         return;
                     }
                     "No photos here yet. Photos in the linked folder appear as Tone reads them."
+                }
+                Source::Folder(_, f) if !self.photos.iter().any(|x| is_in(&x.path, f)) => {
+                    "This folder is empty. Drag photos to it, or export photos to it."
                 }
                 _ => {
                     ui.vertical_centered(|ui| {
@@ -543,11 +583,26 @@ impl App {
             } else {
                 BTreeSet::new()
             };
-            self.frame_from = Some((at - o, before));
+            let from = at - o;
+            let on = list.iter().zip(places).find(|x| x.1.contains(from));
+            self.frame_from = Some(Lasso {
+                from,
+                before,
+                on: on.map(|x| *x.0),
+            });
         }
-        let Some((from, before)) = &self.frame_from else {
+        let Some(Lasso { from, before, on }) = &self.frame_from else {
             return;
         };
+        let away = ui
+            .input(|i| i.pointer.latest_pos())
+            .is_some_and(|q| q.x < seen.left() - 40.0);
+        if let Some(id) = on.filter(|_| away && self.left) {
+            self.frame_from = None;
+            self.sel = [id].into();
+            self.anchor = Some(id);
+            return self.start_carry(vec![id]);
+        }
         if let Some(to) = ui.input(|i| i.pointer.latest_pos()) {
             let r = Rect::from_two_pos(*from, to - o);
             self.sel = before.clone();
@@ -639,6 +694,12 @@ impl App {
             Dialog::export(self);
         }
         ui.separator();
+        for (copy, t) in [(false, "Move to folder"), (true, "Copy to folder")] {
+            if row(ui, false, t, "") {
+                self.ask_send(ids.clone(), copy);
+            }
+        }
+        ui.separator();
         if row(ui, false, "Remove from the library", "") {
             self.dialog = Some(Dialog::Remove(ids));
         }
@@ -662,7 +723,7 @@ impl App {
         );
         let sub = match (s.hovered(), &self.source) {
             (true, _) => format!("Select {}", plural(ids.len())),
-            (_, Source::Project(_) | Source::Day(..)) => plural(ids.len()),
+            (_, s) if s.trip().is_some() => plural(ids.len()),
             _ => trip,
         };
         let ink = if s.hovered() { p.ink } else { p.dim };
@@ -699,7 +760,19 @@ impl App {
             None => return,
         };
         let on = self.sel.contains(&id);
-        let s = ui.interact(r, ui.scope_id().with(("ph", id)), Sense::click());
+        // Dragging a selected photo takes all selected photos along. On other photos it draws a frame.
+        let drags = on && tags && self.mode == Mode::Library;
+        let sense = if drags {
+            Sense::click_and_drag()
+        } else {
+            Sense::click()
+        };
+        let s = ui.interact(r, ui.scope_id().with(("ph", id)), sense);
+        if drags && s.drag_started_by(PointerButton::Primary) && self.gliding.is_none() {
+            let mut ids = vec![id];
+            ids.extend(self.sel.iter().filter(|i| **i != id));
+            self.start_carry(ids);
+        }
         s.widget_info(|| WidgetInfo::selected(Role::Button, true, on, &name));
         let q = ui.painter_at(r.expand(3.0));
         let tint = if flag < 0 || away.1 {

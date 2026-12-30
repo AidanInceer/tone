@@ -18,6 +18,8 @@ pub struct SyncReport {
     /// Photos without edits, stars or flags whose files are gone. They left the library.
     pub removed: usize,
     pub failed: Vec<(PathBuf, String)>,
+    /// All folders in the linked folder, also empty ones.
+    pub folders: Vec<PathBuf>,
 }
 impl SyncReport {
     pub fn changed(&self) -> bool {
@@ -50,6 +52,7 @@ impl Catalog {
     /// Follows a folder. `sync` then fills the trip.
     pub fn add_link(&self, folder: &Path, trip: &str) -> Result<()> {
         anyhow::ensure!(folder.is_dir(), "{} is not a folder", folder.display());
+        let folder = &*moves::clean(folder);
         for l in self.links()? {
             let (a, b) = (
                 start_of(folder).to_lowercase(),
@@ -71,15 +74,16 @@ impl Catalog {
             "DELETE FROM hidden WHERE substr(path, 1, ?1) = ?2",
             params![f.chars().count() as i64, f],
         )?;
-        Ok(())
+        self.leave_out(folder, false)
     }
     /// Stops following a folder. The photos stay in the library.
     pub fn unlink(&self, folder: &Path) -> Result<()> {
+        let folder = &*moves::clean(folder);
         self.db.execute(
             "DELETE FROM link WHERE folder = ?",
             [folder.to_string_lossy()],
         )?;
-        Ok(())
+        self.leave_out(folder, true)
     }
     /// Brings a trip in line with its folder. It never changes the folder, and it never downloads files.
     pub fn sync(
@@ -94,7 +98,10 @@ impl Catalog {
             return Ok(rep);
         }
         let start = start_of(&link.folder);
-        let mut now: HashSet<PathBuf> = scan(&link.folder).into_iter().collect();
+        let still = moves::disk();
+        let (files, folders) = walk(&link.folder);
+        rep.folders = folders;
+        let mut now: HashSet<PathBuf> = files.into_iter().collect();
         for p in self.hidden()? {
             now.remove(&p);
         }
@@ -130,6 +137,9 @@ impl Catalog {
                 gone.entry((v.1.clone(), v.2)).or_default().push(v.0);
             }
         }
+        let mut roots: Vec<PathBuf> = self.links()?.into_iter().map(|l| l.folder).collect();
+        roots.extend(self.home()?);
+        roots.retain(|r| r.is_dir());
         let t = self.db.transaction()?;
         fresh.retain(|p| {
             let size = std::fs::metadata(p).map_or(-1, |m| m.len() as i64);
@@ -139,6 +149,19 @@ impl Catalog {
             let done = t.execute(
                 "UPDATE photo SET path = ?, missing = 0 WHERE id = ?",
                 params![p.to_string_lossy(), id],
+            );
+            rep.moved += usize::from(done.is_ok());
+            done.is_err()
+        });
+        // Or it was in another folder that Tone follows.
+        fresh.retain(|p| {
+            let size = std::fs::metadata(p).map_or(-1, |m| m.len() as i64);
+            let Ok(Some(id)) = elsewhere(&t, p, size, &roots) else {
+                return true;
+            };
+            let done = t.execute(
+                "UPDATE photo SET path = ?, trip = (SELECT trip FROM link WHERE folder = ?), missing = 0 WHERE id = ?",
+                params![p.to_string_lossy(), link.folder.to_string_lossy(), id],
             );
             rep.moved += usize::from(done.is_ok());
             done.is_err()
@@ -157,6 +180,7 @@ impl Catalog {
             }
         }
         t.commit()?;
+        drop(still);
 
         let total = fresh.len();
         let mut done = 0;
@@ -169,8 +193,13 @@ impl Catalog {
                 break;
             };
             let ready: Vec<_> = block.par_iter().map(|f| (f, self::read(f))).collect();
+            let _still = moves::disk();
             let t = self.db.transaction()?;
             for (f, r) in ready {
+                // The folder can have got another name in the meantime. The next check finds the file.
+                if !f.exists() {
+                    continue;
+                }
                 match r {
                     Err(e) => {
                         BAD.lock().unwrap().insert(f.clone());
@@ -301,6 +330,20 @@ impl Catalog {
         )?;
         Ok(t.commit()?)
     }
+}
+/// A photo with this name and size whose own file is gone, although its folder can be reached.
+fn elsewhere(db: &Connection, p: &Path, size: i64, roots: &[PathBuf]) -> Result<Option<i64>> {
+    let mut q = db.prepare_cached("SELECT id, path FROM photo WHERE name = ? AND size = ?")?;
+    let rows = q.query_map(params![file_name(p), size], |r| {
+        Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
+    })?;
+    for r in rows {
+        let (id, old): (i64, PathBuf) = r?;
+        if !old.exists() && roots.iter().any(|r| old.starts_with(r)) {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
 }
 fn read(f: &Path) -> Result<Read> {
     let m = std::fs::metadata(f)?;

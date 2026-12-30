@@ -11,7 +11,7 @@ use crate::{
 use eframe::egui::*;
 use photo_catalog::{Link, Project, SyncReport};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -26,10 +26,20 @@ pub struct Entry {
     pub first: String,
     pub last: String,
     pub link: Option<PathBuf>,
+    /** The folders on disk, for a linked project. */
+    pub tree: Vec<crate::folders::Node>,
 }
 /// Work on linked folders.
 pub struct Follow {
+    /** The photos folder, if the user chose one. */
+    pub home: Option<PathBuf>,
+    /** Icons that the user chose for folders. */
+    pub marks: HashMap<PathBuf, (String, u8)>,
     pub links: Vec<Link>,
+    /** The folders on disk in each linked folder, as of the last check. */
+    pub folders: HashMap<PathBuf, BTreeSet<PathBuf>>,
+    /** How long the last reload took. */
+    pub cost: Duration,
     /** Project, done and total, while a check runs. */
     pub busy: Option<(String, usize, usize)>,
     /** The user asked for this check, so report also if nothing changed. */
@@ -42,7 +52,11 @@ pub struct Follow {
 impl Default for Follow {
     fn default() -> Self {
         Self {
+            home: None,
+            marks: HashMap::new(),
             links: vec![],
+            folders: HashMap::new(),
+            cost: Duration::ZERO,
             busy: None,
             loud: false,
             last: None,
@@ -61,6 +75,10 @@ enum Act {
     /** Moves a project to a place in the list. */
     Place(usize, usize),
     Check,
+    /// Makes a folder in this project.
+    Folder(String),
+    /// Makes Raw and Edits in this project.
+    Basics(String),
     Show(PathBuf),
     Unlink(PathBuf),
     Remove(String),
@@ -114,6 +132,8 @@ impl App {
     pub fn arrange(&mut self) -> anyhow::Result<()> {
         let looks = self.cat.projects()?;
         self.follow.links = self.cat.links()?;
+        self.follow.home = self.cat.home()?;
+        self.follow.marks = self.cat.folder_marks()?;
         let mut at: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, p) in self.photos.iter().enumerate() {
             at.entry(&p.trip).or_default().push(i);
@@ -162,14 +182,42 @@ impl App {
                     .iter()
                     .find(|l| l.trip == name)
                     .map(|l| l.folder.clone()),
+                tree: vec![],
+            };
+            let none = BTreeSet::new();
+            let tree = e.link.as_ref().map(|l| {
+                let known = self.follow.folders.get(l).unwrap_or(&none);
+                let files = ids.iter().map(|i| &*self.photos[*i].path);
+                crate::folders::tree(l, known, files)
+            });
+            let e = Entry {
+                tree: tree.unwrap_or_default(),
+                ..e
             };
             list.push((place.map_or(0, |i| i + 1), e));
         }
         // New projects come first, the newest at the top. Then the order that the user chose.
-        list.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then_with(|| b.1.last.cmp(&a.1.last))
-                .then_with(|| a.1.look.name.cmp(&b.1.look.name))
+        let read = |e: &Entry| {
+            let known = |l| self.follow.folders.contains_key(l);
+            e.count > 0 || e.link.as_ref().is_none_or(known)
+        };
+        list.sort_by(|a, b| match self.project_order {
+            ProjectOrder::Own => {
+                a.0.cmp(&b.0)
+                    .then_with(|| b.1.last.cmp(&a.1.last))
+                    .then_with(|| a.1.look.name.cmp(&b.1.look.name))
+            }
+            ProjectOrder::Newest => {
+                // Folders that Tone has not read yet go to the end. A new empty project goes to the top.
+                let key = |e: &Entry| (read(e), e.last.is_empty(), e.last.clone());
+                key(&b.1)
+                    .cmp(&key(&a.1))
+                    .then_with(|| b.1.look.name.cmp(&a.1.look.name))
+            }
+            ProjectOrder::Name => {
+                let key = |e: &Entry| e.look.name.to_lowercase();
+                key(&a.1).cmp(&key(&b.1))
+            }
         });
         self.projects = list.into_iter().map(|x| x.1).collect();
         Ok(())
@@ -183,16 +231,52 @@ impl App {
         let r = self.cat.set_setting("folded", &v.join("\n"));
         self.check(r);
     }
+    pub fn set_project_order(&mut self, o: ProjectOrder) {
+        self.project_order = o;
+        let name = match o {
+            ProjectOrder::Own => "own",
+            ProjectOrder::Newest => "newest",
+            ProjectOrder::Name => "name",
+        };
+        let r = self.cat.set_setting("project.order", name);
+        let r = r.and_then(|_| self.arrange());
+        self.check(r);
+    }
     fn save_projects(&mut self) {
-        let v: Vec<Project> = self.projects.iter().map(|e| e.look.clone()).collect();
+        let mut v: Vec<Project> = self.projects.iter().map(|e| e.look.clone()).collect();
+        if self.project_order != ProjectOrder::Own {
+            // The list shows another order now. The one that the user made must not get lost.
+            let old = self.cat.projects().unwrap_or_default();
+            v.sort_by_key(|p| {
+                old.iter()
+                    .position(|o| o.name == p.name)
+                    .map_or(0, |i| i + 1)
+            });
+        }
         let r = self.cat.save_projects(&v);
         self.check(r);
     }
     /// Changes the name and the mark of a project. Returns false if the name cannot be used.
     pub fn change_project(&mut self, old: &str, new: Project) -> bool {
         let name = new.name.trim().to_string();
+        // A project in the photos folder and its folder on disk keep the same name.
+        let folder = self
+            .project(old)
+            .filter(|e| name != old && self.at_home(e))
+            .and_then(|e| e.link.clone());
+        let mut moved = None;
+        if let Some(f) = folder {
+            moved = self.rename_folder(&f, &name).map(|n| (f, n));
+            if moved.is_none() {
+                return false;
+            }
+        }
         let r = self.cat.rename_project(old, &name);
         if self.check(r).is_none() {
+            if let Some((was, now)) = moved {
+                let n = was.file_name().unwrap_or_default().to_string_lossy();
+                self.rename_folder(&now, &n);
+            }
             return false;
         }
         if let Some(e) = self.projects.iter_mut().find(|e| e.look.name == old) {
@@ -208,7 +292,7 @@ impl App {
         self.save_projects();
         self.edits_due = true;
         match &mut self.source {
-            Source::Project(t) | Source::Day(t, _) if t == old => *t = name,
+            Source::Project(t) | Source::Day(t, _) | Source::Folder(t, _) if t == old => *t = name,
             _ => {}
         }
         let r = self.reload();
@@ -216,10 +300,31 @@ impl App {
         true
     }
     pub fn new_project(&mut self, p: Project) -> bool {
+        // A project is a real folder, with Raw and Edits in it.
+        let root = self.projects_root();
+        let name = photo_catalog::safe_name(&p.name);
+        let mut f = root.join(&name);
+        if self.home().is_none() {
+            // Files of an earlier project with this name can still be there.
+            let mut n = 1;
+            while f.exists() {
+                n += 1;
+                f = root.join(format!("{name} {n}"));
+            }
+        }
         let r = self.cat.create_project(&p);
         if self.check(r).is_none() {
             return false;
         }
+        let r = self.cat.make_project_folder(&f);
+        let r = r.and_then(|_| self.cat.add_link(&f, p.name.trim()));
+        if self.check(r).is_none() {
+            let r = self.cat.remove_project(p.name.trim());
+            self.check(r);
+            return false;
+        }
+        let v = photo_catalog::walk(&f).1.into_iter().collect();
+        self.follow.folders.insert(f, v);
         let r = self.reload();
         self.check(r);
         self.source = Source::Project(p.name.trim().into());
@@ -229,14 +334,25 @@ impl App {
     pub fn projects_tray(&mut self, ui: &mut Ui) {
         let mut open = !self.ui.closed.contains("Projects");
         let mut new = false;
+        let mut ask = None;
+        let (order, home) = (self.project_order, self.home());
         tray(
             ui,
             "Projects",
             &mut open,
             false,
-            |ui, r| new = head_button(ui, r, 12.0, "New", "Make a new project"),
+            |ui, r| {
+                new = head_button(ui, r, 38.0, "New", "Make a new project");
+                ask = projects_menu(ui, r, order, home.is_some());
+            },
             |ui| self.project_list(ui),
         );
+        match ask {
+            None => {}
+            Some(Ask::Home) => self.ask_home(),
+            Some(Ask::Check) => self.follow_now(),
+            Some(Ask::Order(o)) => self.set_project_order(o),
+        }
         self.set_open("Projects", open);
         if new {
             self.ask_new_project();
@@ -262,12 +378,13 @@ impl App {
             return;
         }
         let mut act = None;
+        let mut folder = None;
         let mut mids = vec![];
         let mut drag = None;
         let list = std::mem::take(&mut self.projects);
         for (n, e) in list.iter().enumerate() {
             let name = &e.look.name;
-            let here = matches!(&self.source, Source::Project(x) | Source::Day(x, _) if x == name);
+            let here = self.source.trip() == Some(name);
             let on = matches!(&self.source, Source::Project(x) if x == name);
             let size = vec2(ui.available_width(), 44.0);
             let (r, s) = ui.allocate_exact_size(size, Sense::click_and_drag());
@@ -279,20 +396,38 @@ impl App {
                 ui.style().interact(&s).weak_bg_fill
             };
             ui.painter().rect_filled(r, ROUND, fill);
-            let c = Rect::from_min_size(r.min + vec2(8.0, 5.0), Vec2::splat(34.0));
+            let c = Rect::from_min_size(r.min + vec2(18.0, 5.0), Vec2::splat(34.0));
             if ui.is_rect_visible(r) && !mark(ui, c.shrink(1.0), &e.look.mark, e.look.colour) {
                 self.picture(ui.painter(), c, e.cover.first().copied(), 6.0.into());
             }
             let more =
                 Rect::from_center_size(pos2(r.right() - 17.0, r.center().y), vec2(26.0, 28.0));
             let over = ui.rect_contains_pointer(r);
-            // The open project has an arrow that folds its days.
+            // The arrow folds the folders of a project, and its days. A project without folders shows its
+            // days only while it is open.
             let days = if here { self.days_of(name) } else { vec![] };
-            let folds = days.len() > 1;
-            let shut = self.folded.contains(name);
-            let fold = more.translate(vec2(-24.0, 0.0));
+            let folds = days.len() > 1 || !e.tree.is_empty();
+            let shown = here && !self.folded.contains(name) || self.shown_projects.contains(name);
+            let shut = !shown;
+            let closed = (shut && !e.tree.is_empty()).then(|| Path::new("project").join(name));
+            self.drop_row(ui, r, closed, || None);
+            if self.carry.is_some() && ui.rect_contains_pointer(r) {
+                let place = self.place_of(e);
+                self.carry_over(place);
+            }
+            let fold = Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(18.0, 40.0));
             let left = c.right() + 10.0;
-            let end = if folds { fold.left() } else { more.left() };
+            let away = e.link.is_some() && !self.at_home(e);
+            // The name gets the room of the button while that does not show.
+            let plus = more.translate(vec2(-25.0, 0.0));
+            let buttons = over || here;
+            let end = if buttons {
+                plus.left()
+            } else if away {
+                more.left()
+            } else {
+                r.right() - 6.0
+            };
             let room = end - left - 2.0;
             let f = FontId::proportional;
             let y = r.center().y;
@@ -316,16 +451,18 @@ impl App {
                     ui.painter().rect_filled(more, 6.0, p.raise);
                 }
                 icon(ui.painter(), q, Icon::More, p.ink);
-            } else if e.link.is_some() {
+            } else if away {
+                // In the photos folder this is true for every project, so it says nothing there.
                 icon(ui.painter(), q, Icon::Link, p.dim);
             }
             if folds {
                 let id = ui.scope_id().with(("fold", name));
                 let f = ui.interact(fold, id, Sense::click());
-                let tip = if shut {
-                    "Show the dates"
-                } else {
-                    "Hide the dates"
+                let tip = match (shut, e.tree.is_empty()) {
+                    (true, true) => "Show the dates",
+                    (false, true) => "Hide the dates",
+                    (true, false) => "Show the folders",
+                    (false, false) => "Hide the folders",
                 };
                 f.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
                 if f.hovered() {
@@ -336,10 +473,24 @@ impl App {
                 } else {
                     Icon::ChevronDown
                 };
-                let q = Rect::from_center_size(fold.center(), Vec2::splat(15.0));
+                let q = Rect::from_center_size(fold.center(), Vec2::splat(12.0));
                 icon(ui.painter(), q, i, if f.hovered() { p.ink } else { p.dim });
                 if f.hint(tip).clicked() {
                     act = Some(Act::Fold(name.clone()));
+                }
+            }
+            if buttons {
+                let id = ui.scope_id().with(("plus", name));
+                let s = ui.interact(plus, id, Sense::click());
+                let tip = format!("New folder in {name}");
+                s.widget_info(|| WidgetInfo::labeled(Role::Button, true, &tip));
+                if s.hovered() {
+                    ui.painter().rect_filled(plus, 6.0, p.raise);
+                }
+                let q = Rect::from_center_size(plus.center(), Vec2::splat(14.0));
+                icon(ui.painter(), q, Icon::Plus, p.ink);
+                if s.hint(tip).clicked() {
+                    act = Some(Act::Folder(name.clone()));
                 }
             }
             Popup::menu(&m).show(|ui| project_menu(ui, n, list.len(), e, true, &mut act));
@@ -350,7 +501,11 @@ impl App {
             if s.dragged() || s.drag_stopped() {
                 drag = Some((n, s.drag_stopped()));
             }
-            if folds && !shut {
+            if shown && !e.tree.is_empty() {
+                self.folder_rows(ui, e, days.len(), &mut folder);
+            }
+            let dates = e.tree.is_empty() || self.dates_open(name);
+            if days.len() > 1 && !shut && dates {
                 // In a narrow panel, "6 December 2021" becomes "6 Dec 2021", for all days alike.
                 let room = size.x - 52.0 - 8.0 - 8.0;
                 let wide = |t: String| {
@@ -367,6 +522,7 @@ impl App {
             }
         }
         self.projects = list;
+        self.folder_act(folder);
         // Drag a project to a new place.
         if let (Some((n, done)), Some(m)) = (drag, ui.input(|i| i.pointer.latest_pos())) {
             let to = mids.iter().filter(|r| r.center().y < m.y).count();
@@ -391,13 +547,23 @@ impl App {
                 self.scroll_to = self.list().first().copied();
             }
             Some(Act::Fold(t)) => {
-                if !self.folded.remove(&t) {
-                    // A day that nobody can see must not stay the choice.
-                    if matches!(&self.source, Source::Day(x, _) if *x == t) {
-                        self.source = Source::Project(t.clone());
-                        self.sel.clear();
+                let here = self.source.trip() == Some(&t);
+                let shown = here && !self.folded.contains(&t) || self.shown_projects.contains(&t);
+                if shown {
+                    self.shown_projects.remove(&t);
+                    if here {
+                        // A row that nobody can see must not stay the choice.
+                        if !matches!(self.source, Source::Project(_)) {
+                            self.source = Source::Project(t.clone());
+                            self.sel.clear();
+                        }
+                        self.folded.insert(t);
                     }
-                    self.folded.insert(t);
+                } else {
+                    self.folded.remove(&t);
+                    if !here {
+                        self.shown_projects.insert(t);
+                    }
                 }
                 self.save_folded();
             }
@@ -416,12 +582,13 @@ impl App {
             Some(Act::Place(from, to)) => {
                 let e = self.projects.remove(from);
                 self.projects.insert(to.min(self.projects.len()), e);
+                self.project_order = ProjectOrder::Own;
                 self.save_projects();
+                self.set_project_order(ProjectOrder::Own);
             }
-            Some(Act::Check) => {
-                self.follow.stopped = false;
-                self.check_links(true);
-            }
+            Some(Act::Check) => self.follow_now(),
+            Some(Act::Folder(t)) => self.add_folder_to(&t),
+            Some(Act::Basics(t)) => self.add_basics(&t),
             Some(Act::Show(f)) => {
                 if let Err(e) = crate::system::open_folder(&f) {
                     self.say(format!("Cannot open the folder: {e}"));
@@ -544,7 +711,7 @@ impl App {
                     p.dim,
                     r.right() - x,
                 );
-                if e.link.is_some() {
+                if e.link.is_some() && !self.at_home(e) {
                     let q = Rect::from_center_size(
                         pos2(r.right() - 9.0, c.bottom() + 18.0),
                         Vec2::splat(15.0),
@@ -578,7 +745,7 @@ impl App {
         self.project_act(act);
     }
     /// Draws a photo so that it fills a box.
-    fn picture(&mut self, q: &Painter, r: Rect, id: Option<i64>, round: CornerRadius) {
+    pub fn picture(&mut self, q: &Painter, r: Rect, id: Option<i64>, round: CornerRadius) {
         match id.and_then(|i| self.thumb(i)) {
             Some((t, s)) => {
                 let k = (r.width() / s.x).max(r.height() / s.y);
@@ -617,7 +784,8 @@ impl App {
         let focus = self.ctx.input(|i| i.focused);
         let came_back = focus && !self.follow.focus;
         self.follow.focus = focus;
-        if self.follow.links.is_empty() || self.follow.stopped || self.follow.busy.is_some() {
+        let none = self.follow.links.is_empty() && self.home().is_none();
+        if none || self.follow.stopped || self.follow.busy.is_some() {
             return;
         }
         let wait = Duration::from_secs(if came_back { 5 } else { 60 });
@@ -626,6 +794,16 @@ impl App {
         }
         self.ctx.request_repaint_after(Duration::from_secs(61));
     }
+    /// Checks all folders now, and says what changed.
+    pub fn follow_now(&mut self) {
+        self.follow.stopped = false;
+        self.check_links(true);
+    }
+    /// The same, without a message if nothing changed.
+    pub fn check_folders(&mut self) {
+        self.follow.stopped = false;
+        self.check_links(false);
+    }
     fn check_links(&mut self, loud: bool) {
         self.follow.loud |= loud;
         if self.follow.busy.is_some() || self.work.long_job.is_some() {
@@ -633,7 +811,7 @@ impl App {
         }
         self.follow.last = Some(Instant::now());
         self.follow.busy = Some((String::new(), 0, 0));
-        self.work.follow(self.follow.links.clone());
+        self.work.follow();
     }
     pub fn stop_following(&mut self) {
         self.follow.stopped = true;
@@ -644,9 +822,13 @@ impl App {
     pub fn follow_progress(&mut self, trip: String, done: usize, total: usize) {
         self.follow.busy = Some((trip, done, total));
         // Show new photos while a large folder is still being read.
-        if self.follow.reloaded.elapsed() > Duration::from_millis(1500) {
+        // A large library takes longer to load again, so do that less often.
+        let wait = Duration::from_millis(1500).max(self.follow.cost * 25);
+        if self.follow.reloaded.elapsed() > wait {
+            let start = Instant::now();
             let r = self.reload();
             self.check(r);
+            self.follow.cost = start.elapsed();
             self.follow.reloaded = Instant::now();
             self.ask_empty_thumbs();
         }
@@ -662,11 +844,13 @@ impl App {
     pub fn followed(&mut self, all: Vec<(String, anyhow::Result<SyncReport>)>) {
         self.follow.busy = None;
         let loud = std::mem::take(&mut self.follow.loud);
+        let mut count = 0;
         let (mut added, mut removed, mut failed, mut bad) = (vec![], 0, 0, None);
         for (trip, r) in all {
             match r {
                 Ok(r) => {
                     if !r.added.is_empty() {
+                        count += r.added.len();
                         added.push(format!("{} to {trip}", plural(r.added.len())));
                     }
                     removed += r.removed;
@@ -680,8 +864,10 @@ impl App {
         let r = self.reload();
         self.check(r);
         let mut t = vec![];
-        if !added.is_empty() {
-            t.push(format!("Added {}", added.join(", ")));
+        match added.len() {
+            0 => {}
+            1 | 2 => t.push(format!("Added {}", added.join(", "))),
+            n => t.push(format!("Added {} to {n} projects", plural(count))),
         }
         if removed > 0 {
             t.push(format!("{} no longer in the folder", plural(removed)));
@@ -716,6 +902,21 @@ fn project_menu(ui: &mut Ui, n: usize, of: usize, e: &Entry, add: bool, act: &mu
     hit(ui, n > 0, "Move up", Act::Place(n, n.saturating_sub(1)));
     hit(ui, n + 1 < of, "Move down", Act::Place(n, n + 1));
     ui.separator();
+    hit(ui, true, "New folder in it", Act::Folder(name.clone()));
+    let has = |r| e.tree.iter().any(|n| n.depth == 0 && n.role == r);
+    let word = match (
+        has(photo_catalog::Role::Start),
+        has(photo_catalog::Role::End),
+    ) {
+        (false, false) => "Add Raw and Edits folders",
+        (false, true) => "Add a Raw folder",
+        (true, false) => "Add an Edits folder",
+        _ => "",
+    };
+    if !word.is_empty() {
+        hit(ui, true, word, Act::Basics(name.clone()));
+    }
+    ui.separator();
     if let Some(f) = &e.link {
         hit(ui, true, "Check for new photos", Act::Check);
         hit(ui, true, crate::system::SHOW_FOLDER, Act::Show(f.clone()));
@@ -723,6 +924,52 @@ fn project_menu(ui: &mut Ui, n: usize, of: usize, e: &Entry, add: bool, act: &mu
         ui.separator();
     }
     hit(ui, true, "Remove project", Act::Remove(name.clone()));
+}
+enum Ask {
+    Home,
+    Check,
+    Order(ProjectOrder),
+}
+/// The "…" button in the head of the list.
+fn projects_menu(ui: &mut Ui, r: Rect, order: ProjectOrder, home: bool) -> Option<Ask> {
+    let p = pal(ui);
+    let b = Rect::from_center_size(pos2(r.right() - 22.0, r.center().y), Vec2::splat(24.0));
+    let s = ui.interact(b, ui.scope_id().with("projects menu"), Sense::click());
+    s.widget_info(|| WidgetInfo::labeled(Role::Button, true, "Options for projects"));
+    let ink = if s.hovered() { p.ink } else { p.dim };
+    icon(
+        ui.painter(),
+        Rect::from_center_size(b.center(), Vec2::splat(15.0)),
+        Icon::More,
+        ink,
+    );
+    let mut ask = None;
+    Popup::menu(&s).show(|ui| {
+        ui.set_min_width(190.0);
+        let mut hit = |ui: &mut Ui, on: bool, t: &str, a: Ask| {
+            if ui.add(Button::selectable(on, t)).clicked() {
+                ask = Some(a);
+                ui.close();
+            }
+        };
+        let t = if home {
+            "Change photos folder"
+        } else {
+            "Choose photos folder"
+        };
+        hit(ui, false, t, Ask::Home);
+        hit(ui, false, "Check for new photos", Ask::Check);
+        ui.separator();
+        for (o, t) in [
+            (ProjectOrder::Newest, "Newest first"),
+            (ProjectOrder::Name, "By name"),
+            (ProjectOrder::Own, "My own order"),
+        ] {
+            hit(ui, order == o, t, Ask::Order(o));
+        }
+    });
+    s.hint("Options for projects");
+    ask
 }
 /// One line of text that ends with "…" if it is too long. Returns its width.
 pub fn line(ui: &Ui, left_middle: Pos2, t: &str, f: FontId, c: Color32, width: f32) -> f32 {

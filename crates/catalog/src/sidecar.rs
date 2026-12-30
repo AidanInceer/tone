@@ -114,13 +114,25 @@ impl Catalog {
         let dir = root.join(safe_name(&f.project));
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("Cannot create {}", dir.display()))?;
-        let to = dir.join(name_for(&f.photo, f.size));
+        let mut to = dir.join(name_for(&f.photo, f.size));
+        // A copy of a photo has the same name and size. Each needs a file of its own.
+        let used = |p: &Path| -> Result<bool> {
+            let sql = "SELECT EXISTS(SELECT 1 FROM edit_file WHERE path = ? AND photo <> ?)";
+            let row = params![p.to_string_lossy(), id];
+            Ok(self.db.query_row(sql, row, |r| r.get(0))?)
+        };
+        if used(&to)? {
+            to = to.with_extension(format!("{id}.json"));
+        }
         // Write to a second file first, so that a power cut cannot leave half a file.
         let new = to.with_extension("new");
         std::fs::write(&new, serde_json::to_vec_pretty(&f)?)
             .and_then(|_| std::fs::rename(&new, &to))
             .with_context(|| format!("Cannot write {}", to.display()))?;
-        if let Some(old) = old.map(PathBuf::from).filter(|o| *o != to) {
+        if let Some(old) = old
+            .map(PathBuf::from)
+            .filter(|o| *o != to && !used(o).unwrap_or(true))
+        {
             // The project has a new name. Leave no second copy, and no empty folder.
             let _ = std::fs::remove_file(&old);
             let _ = old.parent().map(std::fs::remove_dir);
