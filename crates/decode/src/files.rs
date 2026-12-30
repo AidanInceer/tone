@@ -25,6 +25,14 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 }
 #[cfg(not(windows))]
 pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    // "people" to "People" is the same folder on most Macs, so nothing can be in the way.
+    let low = |p: &Path| p.to_string_lossy().to_lowercase();
+    if low(from) == low(to)
+        && let (Ok(a), Ok(b)) = (std::fs::canonicalize(from), std::fs::canonicalize(to))
+        && a == b
+    {
+        return std::fs::rename(from, to);
+    }
     // Reserve the name first, because a plain rename replaces a file that is there.
     let dir = from.is_dir();
     if dir {
