@@ -86,11 +86,17 @@ fn branches(ui: &Ui, x: f32, from: f32, reach: f32, kids: &[(f32, bool)]) {
     const GAP: f32 = 9.0;
     let line = Stroke::new(1.3, pal(ui).dim.gamma_multiply(0.5));
     let q = ui.painter();
+    // As a path, like the corners. A plain vertical line would snap to whole pixels, half a pixel away.
+    let down = |a: f32, b: f32| {
+        if b > a {
+            q.add(Shape::line(vec![pos2(x, a), pos2(x, b)], line));
+        }
+    };
     let mut y = from;
     for (i, (mid, arrow)) in kids.iter().enumerate() {
         let last = i + 1 == kids.len();
         if *arrow {
-            q.vline(x, y..=(mid - GAP).max(y), line);
+            down(y, mid - GAP);
             y = mid + GAP;
             continue;
         }
@@ -106,7 +112,7 @@ fn branches(ui: &Ui, x: f32, from: f32, reach: f32, kids: &[(f32, bool)]) {
         if last {
             path.insert(0, pos2(x, y.min(mid - ROUND)));
         } else {
-            q.vline(x, y..=*mid, line);
+            down(y, *mid);
             y = *mid;
         }
         q.add(Shape::line(path, line));
