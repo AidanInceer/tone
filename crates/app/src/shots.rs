@@ -1436,6 +1436,23 @@ fn home() -> Vec<Do> {
         Hover(at(120.0, 340.0)),
         Wait(40),
         Shot("r-roles"),
+        Hover(at(33.0, 387.0)),
+        Wait(15),
+        Shot("r2-arrow"),
+        Call("in raw", |a| {
+            let f = a
+                .home()
+                .unwrap()
+                .join("26-10 - Japan and Korea")
+                .join("RAW files");
+            a.source = Source::Folder("26-10 - Japan and Korea".into(), f);
+        }),
+        Hover(at(120.0, 500.0)),
+        Wait(15),
+        Shot("r3-chosen"),
+        Call("project", |a| {
+            a.source = Source::Project("26-10 - Japan and Korea".into())
+        }),
         Call("edit folder", |a| {
             let f = a
                 .home()

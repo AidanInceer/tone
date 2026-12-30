@@ -2,7 +2,7 @@
 use crate::{
     app::*,
     dialogs::{Dialog, foot, title},
-    projects::{Entry, line},
+    projects::{Entry, glow, line},
     theme::{Icon, ROUND, bold, icon, pal},
     widgets::*,
     work::{Msg, Sent},
@@ -22,6 +22,9 @@ const HIGH: f32 = 36.0;
 const MIDDLE: f32 = 35.0;
 /// How much further in a subfolder stands.
 const STEP: f32 = 24.0;
+
+/// From the start of a row's highlight to the middle of its icon.
+const LIT: f32 = 17.0;
 
 /// One folder in a linked project.
 #[derive(Clone, Debug, PartialEq)]
@@ -240,7 +243,13 @@ impl App {
             let mark = self.folder_mark(&n.path, &n.name);
             let (r, resp) = self.tree_row(ui, n.depth, &n.name, (n.count, &mark), on);
             let half = crate::marks::half_width(&mark);
-            let icon = r.left() + MIDDLE + n.depth as f32 * STEP - half;
+            let middle = r.left() + MIDDLE + n.depth as f32 * STEP;
+            // The branch stops before the icon, or before the highlight if that shows.
+            let icon = if on || resp.hovered() {
+                middle - LIT + 3.0
+            } else {
+                middle - half
+            };
             rows.push((n.depth, r.center().y, n.parent, icon));
             let resp = match n.role {
                 Kind::Start => resp.hint("The start: photos from the camera"),
@@ -270,10 +279,10 @@ impl App {
             // Each folder draws the line to the folders in it.
             let below = rows[i + 1..].iter().take_while(|x| x.0 > row.0);
             let kids: Vec<_> = below.filter(|x| x.0 == row.0 + 1).map(kid).collect();
-            branches(ui, trunk(top.left(), row.0 + 1), row.1 + 13.0, &kids);
+            branches(ui, trunk(top.left(), row.0 + 1), row.1 + HIGH / 2.0, &kids);
         }
         let first: Vec<_> = rows.iter().filter(|x| x.0 == 0).map(kid).collect();
-        branches(ui, trunk(top.left(), 0), top.center().y + 9.0, &first);
+        branches(ui, trunk(top.left(), 0), top.bottom(), &first);
     }
     /// The icon of a folder: what the user chose, or the usual one for its name.
     fn folder_mark(&self, f: &Path, name: &str) -> String {
@@ -357,9 +366,11 @@ impl App {
         } else {
             ui.style().interact(&s).weak_bg_fill
         };
-        ui.painter().rect_filled(r, ROUND, fill);
         // The icons stand below the middle of the project's picture, and the names below its name.
         let x = r.left() + MIDDLE + depth as f32 * STEP;
+        // The highlight starts after the lines, so that they never run over it.
+        let lit = r.with_min_x(x - LIT);
+        ui.painter().rect_filled(lit, ROUND, fill);
         let y = r.center().y;
         let f = FontId::proportional(12.5);
         let at = pos2(r.right() - 8.0, y);
@@ -397,6 +408,9 @@ impl App {
         } else {
             Icon::ChevronRight
         };
+        if s.hovered() {
+            glow(ui, c, 16.0);
+        }
         let q = Rect::from_center_size(c, Vec2::splat(12.0));
         icon(ui.painter(), q, i, if s.hovered() { p.ink } else { p.dim });
         s.clicked()

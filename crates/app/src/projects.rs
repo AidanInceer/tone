@@ -445,7 +445,7 @@ impl App {
             let q = Rect::from_center_size(more.center(), Vec2::splat(15.0));
             if over || here || Popup::menu(&m).is_open() {
                 if m.hovered() {
-                    ui.painter().rect_filled(more, 6.0, p.raise);
+                    glow(ui, more.center(), 24.0);
                 }
                 icon(ui.painter(), q, Icon::More, p.ink);
             } else if away {
@@ -462,7 +462,7 @@ impl App {
                 };
                 f.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
                 if f.hovered() {
-                    ui.painter().rect_filled(fold, 6.0, p.raise);
+                    glow(ui, fold.center(), 16.0);
                 }
                 let i = if shut {
                     Icon::ChevronRight
@@ -481,7 +481,7 @@ impl App {
                 let tip = format!("New folder in {name}");
                 s.widget_info(|| WidgetInfo::labeled(Role::Button, true, &tip));
                 if s.hovered() {
-                    ui.painter().rect_filled(plus, 6.0, p.raise);
+                    glow(ui, plus.center(), 24.0);
                 }
                 let q = Rect::from_center_size(plus.center(), Vec2::splat(14.0));
                 icon(ui.painter(), q, Icon::Plus, p.ink);
@@ -950,6 +950,12 @@ fn projects_menu(ui: &mut Ui, r: Rect, order: ProjectOrder, home: bool) -> Optio
     });
     s.hint("Options for projects");
     ask
+}
+/// The soft highlight behind a small button in a row. It is a tint, so it fits on every row colour.
+pub fn glow(ui: &Ui, c: Pos2, size: f32) {
+    let r = Rect::from_center_size(c, Vec2::splat(size));
+    let tint = pal(ui).ink.gamma_multiply(0.13);
+    ui.painter().rect_filled(r, size * 0.3, tint);
 }
 /// One line of text that ends with "…" if it is too long. Returns its width.
 pub fn line(ui: &Ui, left_middle: Pos2, t: &str, f: FontId, c: Color32, width: f32) -> f32 {
