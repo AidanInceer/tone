@@ -588,14 +588,51 @@ pub fn mark(ui: &Ui, r: Rect, mark: &str, colour: u8) -> bool {
     true
 }
 
-/// The icon of a folder that the user did not change: the word RAW on red for the photos from the camera,
-/// and a pencil on green for the edited ones.
-pub fn usual(name: &str) -> Option<(&'static str, u8)> {
+/// The icon of a folder that the user did not change: the word RAW for the photos from the camera, and a
+/// pencil for the edited ones.
+pub fn usual(name: &str) -> &'static str {
     match photo_catalog::role(name) {
-        photo_catalog::Role::Start => Some(("raw", 1)),
-        photo_catalog::Role::End => Some(("pencil", 4)),
-        photo_catalog::Role::Other => None,
+        photo_catalog::Role::Start => "raw",
+        photo_catalog::Role::End => "pencil",
+        photo_catalog::Role::Other => "folder",
     }
+}
+/// The icon of a folder: only lines, in one quiet colour, so that the photos stay the brightest thing.
+pub fn outline(ui: &Ui, r: Rect, mark: &str, ink: Color32) {
+    if mark == "raw" {
+        let b = Rect::from_center_size(r.center(), vec2(r.width(), r.width() * 0.68));
+        let line = Stroke::new(1.35, ink);
+        ui.painter()
+            .rect_stroke(b, r.width() * 0.16, line, StrokeKind::Inside);
+        let f = crate::theme::bold(r.width() * 0.36);
+        ui.painter()
+            .text(b.center(), Align2::CENTER_CENTER, "RAW", f, ink);
+        return;
+    }
+    let i = ICONS.iter().find(|i| i.0 == mark);
+    let i = i.map_or(Icon::Folder, |i| i.1);
+    icon(ui.painter(), r.shrink(r.width() * 0.08), i, ink);
+}
+/// Lets the user choose the icon of a folder. An empty name is the usual icon.
+pub fn folder_picker(ui: &mut Ui, mark: &mut String, usual: &str) {
+    let p = pal(ui);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        let list = ICONS.iter().map(|i| i.0).filter(|n| *n != usual);
+        for name in std::iter::once("").chain(list) {
+            let (tip, show) = if name.is_empty() {
+                ("The usual icon", usual)
+            } else {
+                (name, name)
+            };
+            let on = *mark == name;
+            let (r, hit) = choice(ui, Vec2::splat(38.0), on, tip);
+            outline(ui, r.shrink(7.0), show, if on { p.ink } else { p.dim });
+            if hit {
+                *mark = name.into();
+            }
+        }
+    });
 }
 /// Other names for countries in `FLAGS`.
 const ALSO: &[(&str, &str)] = &[
@@ -641,12 +678,7 @@ pub fn picker(ui: &mut Ui, mark: &mut String, colour: &mut u8, none: (&str, u8, 
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         let (r, hit) = choice(ui, Vec2::splat(34.0), mark.is_empty(), none.2);
         if !self::mark(ui, r.shrink(4.0), none.0, none.1) {
-            let i = if none.0 == "photo" {
-                Icon::One
-            } else {
-                Icon::Folder
-            };
-            icon(ui.painter(), r.shrink(9.0), i, p.dim);
+            icon(ui.painter(), r.shrink(9.0), Icon::One, p.dim);
         }
         if hit {
             mark.clear();

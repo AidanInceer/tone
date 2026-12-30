@@ -126,30 +126,24 @@ impl Catalog {
         }
         Ok(made)
     }
-    /// The icons that the user chose for folders: name of the icon and colour.
-    pub fn folder_marks(&self) -> Result<std::collections::HashMap<PathBuf, (String, u8)>> {
-        let mut q = self
-            .db
-            .prepare("SELECT path, mark, colour FROM folder_mark")?;
+    /// The icons that the user chose for folders.
+    pub fn folder_marks(&self) -> Result<std::collections::HashMap<PathBuf, String>> {
+        let mut q = self.db.prepare("SELECT path, mark FROM folder_mark")?;
         let r = q.query_map([], |r| {
-            Ok((
-                PathBuf::from(r.get::<_, String>(0)?),
-                (r.get(1)?, r.get(2)?),
-            ))
+            Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?))
         })?;
         Ok(r.collect::<rusqlite::Result<_>>()?)
     }
     /// Sets the icon of a folder. An empty name gives back the usual icon.
-    pub fn set_folder_mark(&self, folder: &Path, mark: &str, colour: u8) -> Result<()> {
+    pub fn set_folder_mark(&self, folder: &Path, mark: &str) -> Result<()> {
         let f = folder.to_string_lossy();
         if mark.is_empty() {
             self.db
                 .execute("DELETE FROM folder_mark WHERE path = ?", [f])?;
         } else {
-            self.db.execute(
-                "INSERT OR REPLACE INTO folder_mark VALUES(?, ?, ?)",
-                params![f, mark, colour],
-            )?;
+            // The colour is not used any more.
+            let sql = "INSERT OR REPLACE INTO folder_mark VALUES(?, ?, 0)";
+            self.db.execute(sql, params![f, mark])?;
         }
         Ok(())
     }

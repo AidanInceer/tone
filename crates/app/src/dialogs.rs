@@ -62,8 +62,8 @@ pub enum Dialog {
     Folder {
         job: crate::folders::FolderJob,
         text: String,
-        /** The icon and its colour. */
-        mark: (String, u8),
+        /** The icon, or empty for the usual one. */
+        mark: String,
     },
     /// Moves or copies photos to a folder from a list.
     Send {

@@ -1414,7 +1414,7 @@ fn home() -> Vec<Do> {
                 .unwrap()
                 .join("26-10 - Japan and Korea")
                 .join("people");
-            a.cat.set_folder_mark(&f, "person", 7).unwrap();
+            a.cat.set_folder_mark(&f, "person").unwrap();
             a.source = Source::Project("26-10 - Japan and Korea".into());
             let d = a.home().unwrap().join("26-08-29 - Aldgate");
             a.unfolded.insert(d.join("edits"));

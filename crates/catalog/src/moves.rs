@@ -446,15 +446,11 @@ mod tests {
         let f = c.create_folder(&root.join("Japan"), "smol jpg").unwrap();
         assert!(f.is_dir() && c.create_folder(&root.join("Japan"), "raw").is_err());
         assert!(c.create_folder(&root.join("Japan"), "a/b").is_err());
-        c.set_folder_mark(&a.path.parent().unwrap().to_path_buf(), "star", 3)
-            .unwrap();
+        c.set_folder_mark(a.path.parent().unwrap(), "star").unwrap();
         c.rename_folder(&root.join("Japan/raw"), "RAW 2026")
             .unwrap();
         let marks = c.folder_marks().unwrap();
-        assert_eq!(
-            marks[&root.join("Japan").join("RAW 2026")],
-            ("star".into(), 3)
-        );
+        assert_eq!(marks[&root.join("Japan").join("RAW 2026")], "star");
         // "RAW 2026" is not a name that Tone knows, and there is no folder for edits.
         assert_eq!(c.add_basics(&root.join("Japan")).unwrap().len(), 2);
         assert!(c.add_basics(&root.join("Japan")).unwrap().is_empty());

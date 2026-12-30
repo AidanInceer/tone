@@ -36,7 +36,7 @@ pub struct Follow {
     /** The photos folder, if the user chose one. */
     pub home: Option<PathBuf>,
     /** Icons that the user chose for folders. */
-    pub marks: HashMap<PathBuf, (String, u8)>,
+    pub marks: HashMap<PathBuf, String>,
     pub links: Vec<Link>,
     /** The folders on disk in each linked folder, as of the last check. */
     pub folders: HashMap<PathBuf, BTreeSet<PathBuf>>,

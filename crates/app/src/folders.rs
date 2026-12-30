@@ -213,9 +213,9 @@ impl App {
         }
     }
     /// The icon of a folder: what the user chose, or the usual one for its name.
-    pub fn folder_mark(&self, f: &Path, name: &str) -> Option<(String, u8)> {
+    fn folder_mark(&self, f: &Path, name: &str) -> String {
         let own = self.follow.marks.get(f).cloned();
-        own.or_else(|| crate::marks::usual(name).map(|m| (m.0.into(), m.1)))
+        own.unwrap_or_else(|| crate::marks::usual(name).into())
     }
     /// The folder that holds the folders of new projects.
     pub fn projects_root(&self) -> PathBuf {
@@ -289,7 +289,7 @@ impl App {
         ui: &mut Ui,
         depth: usize,
         name: &str,
-        folder: Option<(usize, Option<(String, u8)>)>,
+        folder: Option<(usize, String)>,
         on: bool,
     ) -> (Rect, Response) {
         let p = pal(ui);
@@ -313,14 +313,9 @@ impl App {
         }
         let left = x + 27.0;
         if let Some((_, mark)) = &folder {
-            let r = Rect::from_center_size(pos2(x, y), Vec2::splat(28.0));
-            let has = mark
-                .as_ref()
-                .is_some_and(|(m, colour)| crate::marks::mark(ui, r, m, *colour));
-            if !has {
-                ui.painter().rect_filled(r, r.width() * 0.22, p.track);
-                icon(ui.painter(), r.shrink(5.0), Icon::Folder, p.ink);
-            }
+            let r = Rect::from_center_size(pos2(x, y), Vec2::splat(24.0));
+            let ink = if on || s.hovered() { p.ink } else { p.dim };
+            crate::marks::outline(ui, r, mark, ink);
         }
         let f = FontId::proportional(13.5);
         let g = ui.painter().layout_no_wrap(name.into(), f.clone(), p.ink);
@@ -494,7 +489,7 @@ impl App {
         ui: &mut Ui,
         job: &FolderJob,
         text: &mut String,
-        mark: &mut (String, u8),
+        mark: &mut String,
     ) -> bool {
         let (t, ok, at) = match job {
             FolderJob::New(f) => ("New folder", "Create folder", f),
@@ -526,8 +521,7 @@ impl App {
         ui.add_space(12.0);
         ui.label(RichText::new("Icon").font(bold(12.5)));
         ui.add_space(4.0);
-        let (m, c) = crate::marks::usual(text).unwrap_or(("", 0));
-        crate::marks::picker(ui, &mut mark.0, &mut mark.1, (m, c, "The usual icon"));
+        crate::marks::folder_picker(ui, mark, crate::marks::usual(text));
         let good = !text.trim().is_empty();
         let (ok, no) = foot(ui, ok, good);
         if !((ok || enter) && good) {
@@ -538,7 +532,7 @@ impl App {
                 let r = self.cat.create_folder(f, text);
                 let Some(d) = self.check(r) else { return true };
                 self.learn(&d);
-                let r = self.cat.set_folder_mark(&d, &mark.0, mark.1);
+                let r = self.cat.set_folder_mark(&d, mark);
                 self.check(r);
                 // Show the new row.
                 if let Some(l) = self.follow.links.iter().find(|l| is_in(&d, &l.folder)) {
@@ -551,7 +545,7 @@ impl App {
                 let Some(d) = self.rename_folder(f, text) else {
                     return true;
                 };
-                let r = self.cat.set_folder_mark(&d, &mark.0, mark.1);
+                let r = self.cat.set_folder_mark(&d, mark);
                 self.check(r);
             }
         }
