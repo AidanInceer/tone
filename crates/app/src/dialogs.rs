@@ -927,7 +927,7 @@ impl App {
                             ("Swap crop shape", "T"),
                             ("Next guide, turn it", "O, Shift+O"),
                             ("Show the mask", "O"),
-                            ("Brush size", "[ ]"),
+                            ("Brush size", "Ctrl+wheel, [ ]"),
                             ("White balance picker", "I"),
                             ("Auto tone", "Ctrl+U"),
                         ],

@@ -85,7 +85,9 @@ Tone works without AI. If you want more, you can add free AI models. They run on
 Then use them:
 
 - **Noise:** open a photo and move the **AI noise reduction** slider in **Detail**. The name of the model is next to it. It takes a few seconds with a good graphics card on Windows, and half a minute or more without one.
-- **Objects:** open **Heal**, paint over an object to remove it, and choose **AI on this PC**.
+- **Objects:** open **Heal**, choose **Remove** and **Create with AI**, then paint over an object.
+
+Tone tells you what each choice does. **Copy from photo** fills the area with pieces of the same photo, and you can drag an outline to choose the place. **Create with AI** makes new content, so it has no place to choose.
 
 Do you have another model? [Add your own](docs/ADD-ONS.md#models). The AI models are tested on Windows only.
 

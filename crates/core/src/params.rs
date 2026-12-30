@@ -553,7 +553,7 @@ pub const MAX_MASKS: usize = 12;
 pub const MAX_PARTS: usize = 32;
 /// Brush parts in all masks of one photo. Each needs its own small texture.
 pub const MAX_BRUSHES: usize = 12;
-pub const MAX_SPOTS: usize = 64;
+pub const MAX_SPOTS: usize = 128;
 pub const MAX_REMOVALS: usize = 40;
 pub const MAX_POINTS: usize = 4;
 

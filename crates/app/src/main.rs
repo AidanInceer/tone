@@ -14,6 +14,7 @@ mod layout;
 mod lens;
 mod library;
 mod marks;
+mod outline;
 mod panels;
 mod projects;
 mod settings;

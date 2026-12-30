@@ -40,17 +40,34 @@ fn tex(u: vec2f, lod: f32) -> vec3f {
   let c = textureSampleLevel(photo, smp, u, lod).rgb; if (U[D_FRINGE] < .5) { return c; }
   let r = radius(u); let d = u - .5; return vec3f(textureSampleLevel(photo, smp, .5 + d * channel_scale(D_LENS + 5u, r), lod).r, c.g, textureSampleLevel(photo, smp, .5 + d * channel_scale(D_LENS + 8u, r), lod).b);
 }
-fn ring(c: vec2f, r: f32) -> vec3f { var s = vec3f(0.); for (var i = 0; i < 8; i++) { let a = f32(i) * .7854; s += tex(c + vec2f(cos(a) / U[D_SRC], sin(a)) * r, 1.); } return s / 8.; }
-// Source colour with healing applied.
+// Healed places. The dabs of one stroke share one copy of their source. The copy gets the light of the place
+// that it covers: at each point around the stroke, both are compared, and the nearest points count most. So the
+// copy joins the photo at its whole edge. The fit is a factor, because a difference makes black holes beside a
+// bright sky.
+const DARK = .004;
 fn src(u: vec2f, lod: f32) -> vec3f {
-  var c = tex(u, lod);
+  var c = tex(u, lod); var stroke = -1.; var way = vec2f(0.); var part = vec2f(0.); var most = 0.;
   for (var i = 0u; i < u32(U[D_NSPOT]); i++) {
-    let o = D_SPOT + i * 8u; let at = u2(o); let from_ = u2(o + 2u); let r = U[o + 4u]; let l = length((u - at) * vec2f(U[D_SRC], 1.)); if (l >= r) { continue; }
+    let o = D_SPOT + i * 11u; let at = u2(o); let r = U[o + 4u]; let k = vec2f(U[D_SRC], 1.); var l = length((u - at) * k);
+    // From dab to dab the stroke is one band, so that its soft edge is a straight line and not a row of discs.
+    if (i > 0u && U[o - 3u] == U[o + 8u] && U[o + 7u] < 1.5) {
+      let b = (u2(o - 11u) - at) * k; let q = (u - at) * k; let n = dot(b, b); if (n > 0. && n < 9. * r * r) { l = min(l, distance(q, b * clamp(dot(q, b) / n, 0., 1.))); }
+    }
+    if (l >= r) { continue; }
     let w = (1. - smoothstep(r * (1. - max(U[o + 5u], .03)), r, l)) * U[o + 6u];
     if (U[o + 7u] > 1.5) { let e = (c.r - max(c.g, c.b)) / (c.r + .02); c.r = mix(c.r, min(c.g, c.b), w * smoothstep(.15, .5, e)); continue; }
-    var n = tex(u + from_ - at, lod); if (U[o + 7u] < .5) { n = max(n + ring(at, r) - ring(from_, r), vec3f(0.)); } c = mix(c, n, w);
+    if (U[o + 8u] != stroke) { c = healed(c, u, lod, way, part, most); stroke = U[o + 8u]; way = u2(o + 2u) - at; part = u2(o + 9u); most = 0.; }
+    most = max(most, w);
   }
-  return max(c, vec3f(0.));
+  return max(healed(c, u, lod, way, part, most), vec3f(0.));
+}
+fn healed(c: vec3f, u: vec2f, lod: f32, way: vec2f, part: vec2f, most: f32) -> vec3f {
+  if (most <= 0.) { return c; } var sum = vec4f(0.);
+  for (var k = 0u; k < u32(part.y); k++) {
+    let p = u2(D_EDGE + (u32(part.x) + k) * 2u); let d = (u - p) * vec2f(U[D_SRC], 1.); let q = 1. / (dot(d, d) + 1e-6);
+    sum += vec4f(clamp(log((tex(p, 2.) + DARK) / (tex(p + way, 2.) + DARK)), vec3f(-2.3), vec3f(2.3)), 1.) * q;
+  }
+  let fit = exp(sum.rgb / max(sum.w, 1e-9)); return mix(c, max((tex(u + way, lod) + DARK) * fit - DARK, vec3f(0.)), most);
 }
 // Blur by sampling the smaller copies of the photo. r is a fraction of the long edge.
 fn blur(u: vec2f, r: f32) -> vec3f {

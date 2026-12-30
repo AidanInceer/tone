@@ -1177,6 +1177,12 @@ impl App {
                         photo_ai::warm(&p.path);
                     }
                     a.ui.near_noise = near;
+                    let text = if task == Task::RawNoise {
+                        "A model on this computer cleans the RAW data before all other edits. It keeps detail that a blur would lose. The slider mixes it with the original."
+                    } else {
+                        "A model on this computer cleans the photo before all other edits. The slider mixes the result with the original."
+                    };
+                    ui.label(RichText::new(text).weak().size(11.5));
                 } else {
                     let tip = "Free models that run on this computer. Your photos stay here.";
                     if line_button(ui, "Add an AI model").hint(tip).clicked() {

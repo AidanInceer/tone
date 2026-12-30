@@ -5,7 +5,7 @@ use photo_core::{
     lens::LensMap,
     params::{
         Combine, LOCAL, MAX_BRUSHES, MAX_MASKS, MAX_PARTS, MAX_POINTS, MAX_SPOTS, MaskShape, Rect,
-        SpotKind,
+        Spot, SpotKind,
     },
 };
 use photo_decode::LinearImage;
@@ -16,7 +16,10 @@ use wgpu::*;
 pub use wgpu;
 
 const HEAD: usize = 32;
-const SPOT: usize = 8;
+const SPOT: usize = 11;
+/// Points around healed strokes, for all strokes together and for one.
+const EDGES: usize = 512;
+const EDGE: usize = 40;
 const MASK: usize = 36;
 const PART: usize = 12;
 const POINT: usize = 7;
@@ -53,6 +56,7 @@ const LAYOUT: &[(&str, usize)] = &[
         "POINT",
         HEAD + 1024 + MAX_SPOTS * SPOT + MAX_MASKS * MASK + MAX_PARTS * PART,
     ),
+    ("EDGE", LEN - LENS - EDGES * 2),
     ("LENS", LEN - LENS),
 ];
 /// Distortion, red, blue and vignetting of the lens.
@@ -63,12 +67,37 @@ const LEN: usize = HEAD
     + MAX_MASKS * MASK
     + MAX_PARTS * PART
     + MAX_POINTS * POINT
+    + EDGES * 2
     + LENS;
 /// Brush masks are this many pixels wide and high.
 const BRUSH: u32 = 2048;
 /// Cameras add some colour to their own JPEGs. This brings RAW files close to them.
 const RAW_SATURATION: f32 = 0.08;
 
+/// Points just outside a healed stroke, evenly around it. `aspect` is width by height.
+fn edge_points(all: &[&Spot], aspect: f32) -> Vec<[f32; 2]> {
+    let mut v = vec![];
+    for (i, s) in all.iter().enumerate() {
+        let r = s.size / 200.0 * 1.06;
+        for k in 0..12 {
+            // Each dab starts at another angle, so that the points of a long stroke do not form lines.
+            let a = (k as f32 + (i % 3) as f32 / 3.0) * std::f32::consts::TAU / 12.0;
+            let p = [s.at[0] + a.cos() * r / aspect, s.at[1] + a.sin() * r];
+            let inside = |o: &&Spot| {
+                let d = ((p[0] - o.at[0]) * aspect).hypot(p[1] - o.at[1]);
+                d < o.size / 200.0 * 1.02
+            };
+            if p.iter().all(|x| (0.0..=1.0).contains(x)) && !all.iter().any(inside) {
+                v.push(p);
+            }
+        }
+    }
+    let n = v.len();
+    if n > EDGE {
+        v = (0..EDGE).map(|k| v[k * n / EDGE]).collect();
+    }
+    v
+}
 /// Painted masks. Only new paint is drawn, so that long strokes stay fast.
 struct BrushStore {
     layers: Vec<Painted>,
@@ -635,7 +664,25 @@ impl Renderer {
                 d[at("CURVE") + k * 256 + i] = c[k];
             }
         }
+        // Dabs of one stroke stand together, each stroke with the points around it.
+        let (mut own, mut used, mut last) = ((0, 0), 0, None);
         for (i, s) in e.spots.iter().take(MAX_SPOTS).enumerate() {
+            if s.kind == SpotKind::Heal && (last != Some(s.stroke) || s.stroke == 0) {
+                let same = |p: &&Spot| p.stroke == s.stroke && p.kind == s.kind;
+                let all: Vec<&Spot> = if s.stroke == 0 {
+                    vec![s]
+                } else {
+                    e.spots.iter().take(MAX_SPOTS).filter(same).collect()
+                };
+                let edge = edge_points(&all, src);
+                let n = edge.len().min(EDGES - used);
+                for (k, p) in edge[..n].iter().enumerate() {
+                    d[at("EDGE") + (used + k) * 2..][..2].copy_from_slice(p);
+                }
+                own = (used, n);
+                used += n;
+            }
+            last = Some(s.stroke);
             d[at("SPOT") + i * SPOT..][..SPOT].copy_from_slice(&[
                 s.at[0],
                 s.at[1],
@@ -648,6 +695,18 @@ impl Renderer {
                     SpotKind::Heal => 0.0,
                     SpotKind::Clone => 1.0,
                     SpotKind::RedEye => 2.0,
+                },
+                // Spots without a stroke stand alone.
+                if s.stroke == 0 {
+                    1e6 + i as f32
+                } else {
+                    s.stroke as f32
+                },
+                own.0 as f32,
+                if s.kind == SpotKind::Heal {
+                    own.1 as f32
+                } else {
+                    0.0
                 },
             ]);
         }
@@ -930,7 +989,6 @@ mod tests {
     /// Heal and clone must cover a dark dot, and red eye must take the red out, near and far.
     #[test]
     fn spots_change_the_photo() {
-        use photo_core::params::Spot;
         let r = Renderer::headless().unwrap();
         let shot = |kind: SpotKind, dot: [f32; 3], n: u32| {
             let at = |i: usize| {

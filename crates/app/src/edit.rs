@@ -323,6 +323,10 @@ impl App {
             (seen.min * ppp).round() / ppp,
             (seen.max * ppp).round() / ppp,
         );
+        #[cfg(feature = "shots")]
+        if n == 0 {
+            ui.data_mut(|d| d.insert_temp(Id::unique("seen"), seen));
+        }
         let out = (
             ((seen.width() * ppp).round() as u32).max(1),
             ((seen.height() * ppp).round() as u32).max(1),
@@ -566,25 +570,19 @@ impl App {
     }
     /// Click to zoom, drag to move, wheel to change the zoom.
     fn pan(&mut self, ui: &Ui, s: &Response, w: Rect) {
-        let at = |m: Pos2| {
-            [
-                ((m.x - w.left()) / w.width()).clamp(0.0, 1.0),
-                ((m.y - w.top()) / w.height()).clamp(0.0, 1.0),
-            ]
-        };
         if s.dragged() && self.ui.zoom != Zoom::Fit {
-            let d = s.drag_delta();
-            self.ui.centre = [
-                (self.ui.centre[0] - d.x / w.width()).clamp(0.0, 1.0),
-                (self.ui.centre[1] - d.y / w.height()).clamp(0.0, 1.0),
-            ];
+            self.slide(s, w);
         }
         if s.clicked()
             && let Some(m) = s.interact_pointer_pos()
         {
             if self.ui.zoom == Zoom::Fit {
-                self.ui.centre = at(m);
+                let full = self.full_width();
                 self.ui.zoom = Zoom::Times(1.0);
+                if let Some(full) = full {
+                    let k = full / ui.ctx().pixels_per_point() / w.width();
+                    self.hold_point(s.rect, w, m, k);
+                }
             } else {
                 self.ui.zoom = Zoom::Fit;
             }
@@ -597,38 +595,97 @@ impl App {
         let on =
             s.dragged_by(PointerButton::Middle) || space && s.dragged_by(PointerButton::Primary);
         if on && self.ui.zoom != Zoom::Fit {
-            let (d, c) = (s.drag_delta(), self.ui.centre);
-            self.ui.centre = [
-                (c[0] - d.x / w.width()).clamp(0.0, 1.0),
-                (c[1] - d.y / w.height()).clamp(0.0, 1.0),
-            ];
+            self.slide(s, w);
         }
         if space && s.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Grab);
         }
         on || space
     }
-    fn wheel(&mut self, ui: &Ui, s: &Response, w: Rect) {
-        let d = ui.input(|i| i.smooth_scroll_delta().y);
-        if d == 0.0 || !s.hovered() {
+    /// The width of the whole output in pixels.
+    fn full_width(&mut self) -> Option<f32> {
+        let img = self.cur.and_then(|i| self.best(i))?;
+        let e = self.edit();
+        Some(self.r.output_size(&img, &e, false, None).0 as f32)
+    }
+    /// Moves the photo with the mouse. `w` is where the whole photo is on screen.
+    fn slide(&mut self, s: &Response, w: Rect) {
+        self.show_at(s.rect, w.translate(s.drag_delta()));
+    }
+    /// Keeps the point of the photo below the mouse in its place, while the photo gets `k` times larger.
+    fn hold_point(&mut self, room: Rect, w: Rect, m: Pos2, k: f32) {
+        // Beside the photo, the nearest point of the photo counts.
+        let m = w.clamp(m);
+        self.show_at(
+            room,
+            Rect::from_min_max(m + (w.min - m) * k, m + (w.max - m) * k),
+        );
+    }
+    /// Sets the part of the photo that shows, so that the whole photo would be at `w`.
+    fn show_at(&mut self, room: Rect, w: Rect) {
+        let one = |a: f32, z: f32, at: f32, size: f32| {
+            // No empty space beside a photo that is larger than the room.
+            let half = ((z - a) / 2.0 / size).min(0.5);
+            (((a + z) / 2.0 - at) / size).clamp(half, 1.0 - half)
+        };
+        self.ui.centre = [
+            one(room.left(), room.right(), w.left(), w.width()),
+            one(room.top(), room.bottom(), w.top(), w.height()),
+        ];
+    }
+    /// The wheel with Ctrl or Shift, in steps. Then it changes the size of the brush and not the zoom.
+    fn brush_wheel(&mut self, ui: &Ui, s: &Response) {
+        if !s.hovered() {
             return;
         }
-        let Some(m) = s.hover_pos() else { return };
-        let Some(img) = self.cur.and_then(|i| self.best(i)) else {
+        let steps: f32 = ui.input(|i| {
+            let events = i.events.iter().map(|e| match e {
+                Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                    ..
+                } if modifiers.command || modifiers.ctrl || modifiers.shift => {
+                    // With Shift, some systems turn the wheel into a sideways one.
+                    let d = if delta.y != 0.0 { delta.y } else { delta.x };
+                    match unit {
+                        MouseWheelUnit::Point => d / 50.0,
+                        _ => d,
+                    }
+                }
+                _ => 0.0,
+            });
+            events.sum()
+        });
+        if steps != 0.0 {
+            let heal = self.ui.tool == Tool::Heal;
+            let v = if heal {
+                &mut self.ui.heal_size
+            } else {
+                &mut self.ui.brush
+            };
+            *v = (*v * 1.12f32.powf(steps)).clamp(0.3, 30.0);
+        }
+    }
+    fn wheel(&mut self, ui: &Ui, s: &Response, w: Rect) {
+        if matches!(self.ui.tool, Tool::Heal | Tool::Mask) {
+            self.brush_wheel(ui, s);
+        }
+        let (d, held) = ui.input(|i| {
+            let m = i.modifiers;
+            (i.smooth_scroll_delta().y, m.command || m.ctrl || m.shift)
+        });
+        let brush = held && self.ui.tool != Tool::Adjust;
+        if d == 0.0 || brush || !s.hovered() {
+            return;
+        }
+        let (Some(m), Some(full)) = (s.hover_pos(), self.full_width()) else {
             return;
         };
-        let e = self.edit();
-        let full = self.r.output_size(&img, &e, false, None).0 as f32;
         let now = w.width() * ui.ctx().pixels_per_point() / full;
         let t = (now * (d * 0.004).exp()).clamp(0.05, 8.0);
         if d < 0.0 && self.ui.zoom == Zoom::Fit {
             return;
-        }
-        if self.ui.zoom == Zoom::Fit {
-            self.ui.centre = [
-                ((m.x - w.left()) / w.width()).clamp(0.0, 1.0),
-                ((m.y - w.top()) / w.height()).clamp(0.0, 1.0),
-            ];
         }
         let room = s.rect;
         if d < 0.0
@@ -638,6 +695,7 @@ impl App {
             self.ui.zoom = Zoom::Fit;
         } else {
             self.ui.zoom = Zoom::Times(t);
+            self.hold_point(room, w, m, t / now);
         }
     }
 
@@ -1227,22 +1285,6 @@ impl App {
                 {
                     *rgb = c;
                     self.set(e, format!("Mask {} colour", i + 1));
-                }
-            }
-            Pick::Source => {
-                let crate::heal::HealPick::Removal(i) = self.ui.heal_pick else {
-                    return;
-                };
-                let eff = e.effective();
-                let at = geometry::to_source(
-                    &eff,
-                    img.aspect(),
-                    geometry::fit_crop(&eff, img.aspect()),
-                    uv,
-                );
-                if let Some(r) = e.removals.get_mut(i) {
-                    r.source = Some(at);
-                    self.set(e, format!("Object {} source", i + 1));
                 }
             }
             Pick::Level => {}

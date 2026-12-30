@@ -20,6 +20,8 @@ enum Do {
     Middle(Pos2, Pos2, usize),
     /// Clicks a button at the side of the mouse: forward or back.
     Side(bool),
+    /// Turns the wheel at a point by this many steps, with these keys held.
+    Turn(Pos2, f32, Modifiers),
     /// Turns the mouse wheel towards the user.
     Wheel(Pos2),
     /// Drags the slider with this label to a place from 0 to 1.
@@ -1225,6 +1227,159 @@ fn big() -> Vec<Do> {
         Quit,
     ]
 }
+/// Heal, zoom with the wheel, and the size of the brush (PHOTO_HEAL).
+fn heal() -> Vec<Do> {
+    use crate::heal::HealMode;
+    use Do::*;
+    use photo_core::params::SpotKind;
+    /// The point of the photo that is at this place of the screen.
+    fn point(a: &mut App, at: Pos2, what: &str) {
+        let k = a.panes[0].key.as_ref().unwrap().area;
+        // The part that shows fills the stage in the directions in which the photo is larger than it.
+        let r = a
+            .ctx
+            .data(|d| d.get_temp::<Rect>(Id::unique("seen")))
+            .unwrap();
+        let u = (at - r.min) / r.size();
+        let (x, y) = (k[0] + u.x * k[2], k[1] + u.y * k[3]);
+        let t = format!(
+            "{what}: {:?}, the photo at the mouse {x:.4} {y:.4}",
+            a.ui.zoom
+        );
+        a.shots.log.push(t);
+    }
+    fn spots(a: &mut App, what: &str) {
+        let e = a.edit();
+        let o = e
+            .spots
+            .last()
+            .map(|p| [p.from[0] - p.at[0], p.from[1] - p.at[1]]);
+        let r = e.removals.last().map(|r| (r.dabs.len(), r.ai, r.source));
+        let t = format!(
+            "{what}: {} spots, source {o:.3?}, removals {} {r:.3?}, brush {:.2}",
+            e.spots.len(),
+            e.removals.len(),
+            a.ui.heal_size
+        );
+        a.shots.log.push(t);
+    }
+    let (low, high) = (at(760.0, 560.0), at(560.0, 230.0));
+    let no = Modifiers::NONE;
+    vec![
+        Call("import", |a| {
+            let s = PathBuf::from(std::env::var_os("PHOTO_SAMPLES").unwrap());
+            let all = vec![("Japan".into(), only_raw(photo_catalog::scan(&s)))];
+            a.work.import(all, photo_catalog::Placement::InPlace);
+        }),
+        Settle,
+        Call("open", |a| {
+            let l = a.list();
+            a.open(l[l.len() - 2]);
+        }),
+        Sharp,
+        Settle,
+        Turn(low, 3.0, no),
+        Call("z", |a| point(a, at(760.0, 560.0), "zoomed in low")),
+        Turn(low, 3.0, no),
+        Call("z", |a| point(a, at(760.0, 560.0), "again")),
+        Hover(high),
+        Wait(3),
+        Call("z", |a| point(a, at(560.0, 230.0), "the mouse goes up")),
+        Turn(high, 3.0, no),
+        Call("z", |a| point(a, at(560.0, 230.0), "zoomed in there")),
+        Turn(high, -4.0, no),
+        Call("z", |a| point(a, at(560.0, 230.0), "zoomed out there")),
+        Shot("a-zoom"),
+        Call("heal", |a| {
+            a.ui.zoom = Zoom::Fit;
+            a.tool(Tool::Heal);
+            a.ui.heal = HealMode::Spot(SpotKind::Heal);
+            spots(a, "start");
+        }),
+        Settle,
+        Turn(low, 2.0, Modifiers::CTRL),
+        Call("s", |a| spots(a, "Ctrl and wheel up")),
+        Turn(low, -4.0, Modifiers::SHIFT),
+        Call("s", |a| {
+            spots(a, "Shift and wheel down");
+            let t = format!("zoom is still {:?}", a.ui.zoom);
+            a.shots.log.push(t);
+        }),
+        Hold(at(560.0, 520.0), at(780.0, 470.0)),
+        Shot("b-painting"),
+        Release(at(780.0, 470.0)),
+        Settle,
+        Call("s", |a| spots(a, "painted")),
+        Shot("c-healed"),
+        Hold(at(665.0, 516.0), at(700.0, 640.0)),
+        Release(at(700.0, 640.0)),
+        Settle,
+        Call("s", |a| spots(a, "source dragged 35 right and 124 down")),
+        Shot("c1-dragged"),
+        // Along the edge of the hill, as over a cable against the sky. Then the source moves with the mouse.
+        Hold(at(600.0, 385.0), at(700.0, 240.0)),
+        Release(at(700.0, 240.0)),
+        Settle,
+        Call("s", |a| {
+            spots(a, "along the edge");
+            let e = a.edit();
+            let id = e.spots.last().unwrap().stroke;
+            let own: Vec<_> = e.spots.iter().filter(|p| p.stroke == id).collect();
+            let t = format!(
+                "middle {:.3?} from {:.3?}",
+                own[own.len() / 2].at,
+                own[own.len() / 2].from
+            );
+            a.shots.log.push(t);
+        }),
+        Hover(at(300.0, 700.0)),
+        Wait(5),
+        Shot("c2-edge"),
+        Call("other", |a| {
+            let id = a.edit().spots.last().unwrap().stroke;
+            let mut e = a.edit();
+            for p in e.spots.iter_mut().filter(|p| p.stroke == id) {
+                p.from = [p.at[0] + 0.15, p.at[1] + 0.25];
+            }
+            a.set(e, "Move source");
+        }),
+        Settle,
+        Shot("c3-other"),
+        Call("next", |a| {
+            a.ui.heal = HealMode::Remove;
+            a.ui.heal_ai = false;
+        }),
+        Hold(at(900.0, 300.0), at(960.0, 380.0)),
+        Release(at(960.0, 380.0)),
+        Settle,
+        Call("s", |a| spots(a, "removed")),
+        Shot("d-removed"),
+        Call("source", |a| {
+            let mut e = a.edit();
+            let r = e.removals.last_mut().unwrap();
+            let c = r.dabs[r.dabs.len() / 2];
+            r.source = Some([c[0] - 0.12, c[1]]);
+            a.set(e, "Object 1 source");
+        }),
+        Settle,
+        Shot("e-source"),
+        Call("ai", |a| {
+            let mut e = a.edit();
+            e.removals.last_mut().unwrap().ai = true;
+            a.ui.heal_ai = true;
+            a.set(e, "AI");
+        }),
+        Settle,
+        Shot("f-ai"),
+        Call("detail", |a| {
+            a.tool(Tool::Adjust);
+            a.ui.open = [Section::Detail].into();
+        }),
+        Wait(20),
+        Shot("g-detail"),
+        Quit,
+    ]
+}
 fn size_note(a: &mut App) {
     if let Some(Dialog::Export { set, .. }) = &a.dialog {
         let t = format!("size limit {:?}", set.limit);
@@ -1910,6 +2065,130 @@ fn frames(a: &mut App, what: &str) {
         );
     }
 }
+/// Many photos one after the other, and edits on many photos (PHOTO_BENCH3).
+fn bench_many() -> Vec<Do> {
+    use Do::*;
+    fn go(a: &mut App, d: isize) {
+        a.shots.mark = Some(Instant::now());
+        a.step(d);
+    }
+    fn first(a: &mut App, trip: &str) {
+        a.view = View::Days;
+        a.source = Source::Project(trip.into());
+        // Only photos that are on this PC, so that the test downloads nothing.
+        let l = a.list();
+        let id = l
+            .into_iter()
+            .find(|i| a.photo(*i).is_some_and(|p| photo_decode::is_raw(&p.path)));
+        a.open(id.unwrap());
+    }
+    let mut v = vec![
+        Settle,
+        Call("start", |a| {
+            hold(a, "library");
+            first(a, "26-10 - Japan");
+        }),
+        Sharp,
+        Settle,
+        Call("one", |a| {
+            hold(a, "edit, 1 photo");
+            go(a, 1);
+        }),
+    ];
+    for n in [20, 60] {
+        for _ in 0..if n == 20 { 19 } else { 40 } {
+            v.push(Sharp);
+            v.push(Call("next", |a| {
+                lap(a, "next photo, quickly");
+                // Each photo gets an edit of its own.
+                let e = a
+                    .edit()
+                    .with(Param::Exposure, 0.3)
+                    .with(Param::Clarity, 15.0);
+                a.set(e, "Test");
+                go(a, 1);
+            }));
+        }
+        v.push(Sharp);
+        v.push(Settle);
+        v.push(Call(
+            "hold",
+            if n == 20 {
+                |a| {
+                    hold(a, "edit, 20 photos");
+                    go(a, 1);
+                }
+            } else {
+                |a| {
+                    hold(a, "edit, 60 photos");
+                    go(a, -1);
+                }
+            },
+        ));
+    }
+    for _ in 0..7 {
+        v.push(Sharp);
+        v.push(Wait(12));
+        v.push(Call("back", |a| {
+            a.shots.mark = Some(Instant::now());
+            a.step(-1);
+        }));
+        v.push(Sharp);
+        v.push(Call("was", |a| lap(a, "back to a photo from before")));
+    }
+    for _ in 0..12 {
+        v.push(Call("turn", |a| {
+            go(a, if a.frame % 2 == 0 { 3 } else { -3 })
+        }));
+        v.push(Sharp);
+        v.push(Call("was", |a| lap(a, "between photos, three apart")));
+    }
+    v.extend([Settle, Call("framed", |a| first(a, "Framed")), Sharp]);
+    for _ in 0..20 {
+        v.push(Call("next", |a| go(a, 1)));
+        v.push(Sharp);
+        v.push(Call("was", |a| lap(a, "next photo with many edits")));
+    }
+    v.extend([
+        Settle,
+        Call("hold", |a| {
+            hold(a, "edit, 80 photos");
+            a.library();
+            a.source = Source::Project("26-10 - Japan".into());
+        }),
+        Settle,
+        Call("preset", |a| {
+            hold(a, "library, after 80 photos");
+            let ids = a.list();
+            let e = a
+                .edit_of(ids[0])
+                .with(Param::Contrast, 20.0)
+                .with(Param::Vibrance, 15.0);
+            a.shots.times.clear();
+            a.shots.mark = Some(Instant::now());
+            a.preset(&ids, "Test", &e);
+            lap(a, &format!("a preset on {} photos", ids.len()));
+        }),
+        Settle,
+        Call("shown", |a| {
+            lap(a, "until the pictures on screen are new");
+            hold(a, "after the preset");
+        }),
+        Scroll(300),
+        Settle,
+        Call("scrolled", |a| {
+            lap(a, "scroll through all of them");
+            hold(a, "after scrolling");
+            a.shots.mark = Some(Instant::now());
+            a.undo(false);
+            lap(a, "undo the preset");
+        }),
+        Settle,
+        Call("end", |a| hold(a, "at the end")),
+        Quit,
+    ]);
+    v
+}
 /// The same for the tools, AI, export and Settings (PHOTO_BENCH2).
 fn bench_tools() -> Vec<Do> {
     use Do::*;
@@ -2375,6 +2654,22 @@ pub fn input(a: &mut App, raw: &mut RawInput) {
                 _ => next = true,
             }
         }
+        Do::Turn(p, d, m) => match n {
+            0 => {
+                raw.events.push(Event::ModifiersChanged(*m));
+                raw.events.push(Event::PointerMoved(*p));
+            }
+            1..=4 => raw.events.push(Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: vec2(0.0, *d / 4.0),
+                modifiers: *m,
+                phase: TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }),
+            40 => raw.events.push(Event::ModifiersChanged(Modifiers::NONE)),
+            5..=39 | 41 => {}
+            _ => next = true,
+        },
         Do::Side(on) => {
             let press = |pressed| Event::PointerButton {
                 pos: pos2(700.0, 500.0),
@@ -2516,7 +2811,9 @@ pub fn run(a: &mut App, ctx: &Context) {
     if a.shots.steps.is_none() {
         let _ = std::fs::create_dir_all(&dir);
         a.ctx.set_theme(Theme::Dark);
-        a.shots.steps = Some(if std::env::var_os("PHOTO_BENCH2").is_some() {
+        a.shots.steps = Some(if std::env::var_os("PHOTO_BENCH3").is_some() {
+            bench_many()
+        } else if std::env::var_os("PHOTO_BENCH2").is_some() {
             bench_tools()
         } else if std::env::var_os("PHOTO_BENCH").is_some() {
             bench()
@@ -2532,6 +2829,8 @@ pub fn run(a: &mut App, ctx: &Context) {
             compare()
         } else if std::env::var_os("PHOTO_LISTS").is_some() {
             lists()
+        } else if std::env::var_os("PHOTO_HEAL").is_some() {
+            heal()
         } else if std::env::var_os("PHOTO_HOME").is_some() {
             if std::env::var_os("PHOTO_BIG").is_some() {
                 big()

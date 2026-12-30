@@ -112,8 +112,6 @@ pub enum Pick {
     Point,
     MaskColour,
     Level,
-    /// Where a removed object is filled from.
-    Source,
 }
 
 /// UI choices that are not part of the edits.
@@ -154,6 +152,10 @@ pub struct Ui2 {
     pub pressed: f64,
     pub heal_pick: crate::heal::HealPick,
     pub heal_stroke: Option<crate::heal::HealStroke>,
+    /** Where the user drags the source of a removed object. */
+    pub heal_ghost: Option<[f32; 2]>,
+    /** Lines around strokes that are ready to draw. */
+    pub outlines: std::cell::RefCell<HashMap<u64, std::rc::Rc<Vec<Vec<[f32; 2]>>>>>,
     pub show_mask: bool,
     pub brush: f32,
     pub erase: bool,
@@ -511,6 +513,8 @@ impl App {
                 pressed: 0.0,
                 heal_pick: crate::heal::HealPick::None,
                 heal_stroke: None,
+                heal_ghost: None,
+                outlines: Default::default(),
                 show_mask: true,
                 brush: 8.0,
                 erase: false,
