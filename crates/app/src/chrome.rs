@@ -48,7 +48,7 @@ impl App {
                         |ui| {
                             let (mark, _) =
                                 ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                            logo(ui.painter(), mark, p.ink, p.base);
+                            logo(ui.painter(), mark, p.ink);
                             ui.add_space(4.0);
                             // An open panel has this button itself.
                             if !self.left {
