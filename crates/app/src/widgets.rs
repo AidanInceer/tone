@@ -569,6 +569,12 @@ impl<'a> Row<'a> {
 }
 /// Label, slider and value on one line. Double-click the label to reset.
 pub fn slider(ui: &mut Ui, row: Row, v: &mut f32) -> Act {
+    slider_with(ui, row, v, &[])
+}
+/// How near the handle must come to a mark to snap to it, in points.
+const CATCH: f32 = 9.0;
+/// A slider with marks on its line. The handle snaps to them, and each has a label below the line.
+pub fn slider_with(ui: &mut Ui, row: Row, v: &mut f32, marks: &[(f32, &str)]) -> Act {
     let p = pal(ui);
     let mut act = Act::None;
     let snap = |x: f32| ((x / row.step).round() * row.step).clamp(row.min, row.max);
@@ -614,8 +620,14 @@ pub fn slider(ui: &mut Ui, row: Row, v: &mut f32) -> Act {
         && (s.dragged() || s.clicked())
         && !on_knob(m)
     {
-        let n = snap(
-            row.min + (row.max - row.min) * ((m.x - bar.left()) / bar.width()).clamp(0.0, 1.0),
+        let at = |v: f32| bar.left() + bar.width() * (v - row.min) / (row.max - row.min);
+        let near = marks.iter().find(|x| (at(x.0) - m.x).abs() <= CATCH);
+        let n = near.map_or_else(
+            || {
+                let k = ((m.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+                snap(row.min + (row.max - row.min) * k)
+            },
+            |x| x.0,
         );
         if n != *v {
             *v = n;
@@ -670,6 +682,11 @@ pub fn slider(ui: &mut Ui, row: Row, v: &mut f32) -> Act {
             }
         }
         pt.add(m);
+    }
+    for (at, _) in marks {
+        let done = *at <= *v;
+        let tick = Rect::from_center_size(pos2(x(*at), y), vec2(2.0, 11.0));
+        pt.rect_filled(tick, 1.0, if done { p.ink } else { p.dim });
     }
     let grow = ui
         .ctx()
@@ -726,6 +743,23 @@ pub fn slider(ui: &mut Ui, row: Row, v: &mut f32) -> Act {
     }
     if d.drag_stopped() {
         act = Act::Done;
+    }
+    if !marks.is_empty() {
+        let (under, _) = ui.allocate_exact_size(vec2(r.width(), 15.0), Sense::hover());
+        for (at, text) in marks {
+            let c = pos2(x(*at), under.top() + 5.0);
+            let b = Rect::from_center_size(c, vec2(38.0, 18.0));
+            let l = ui.interact(b, id.with(text), Sense::click());
+            l.widget_info(|| WidgetInfo::labeled(Role::Button, en, *text));
+            let on = *v == *at;
+            let ink = if on || l.hovered() { p.ink } else { p.dim };
+            let f = FontId::proportional(11.5);
+            ui.painter().text(c, Align2::CENTER_CENTER, *text, f, ink);
+            if l.clicked() {
+                *v = *at;
+                act = Act::Done;
+            }
+        }
     }
     act
 }

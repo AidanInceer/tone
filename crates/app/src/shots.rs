@@ -1217,6 +1217,12 @@ fn big() -> Vec<Do> {
         Quit,
     ]
 }
+fn size_note(a: &mut App) {
+    if let Some(Dialog::Export { set, .. }) = &a.dialog {
+        let t = format!("size limit {:?}", set.limit);
+        a.shots.log.push(t);
+    }
+}
 /// The photos folder: the tree, dragging photos to folders, undo and the dialogs. PHOTO_HOME is the folder.
 fn home() -> Vec<Do> {
     use Do::*;
@@ -1486,6 +1492,13 @@ fn home() -> Vec<Do> {
         }),
         Wait(10),
         Shot("v-export-size"),
+        Slide("Megabytes", 0.50),
+        Call("size", size_note),
+        Slide("Megabytes", 0.265),
+        Call("size", size_note),
+        Shot("v2-snapped"),
+        Slide("Megabytes", 0.30),
+        Call("size", size_note),
         Call("sides", |a| {
             a.dialog = None;
             a.shots.log.push(format!("sides, start {:?}", a.mode));

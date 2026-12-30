@@ -421,20 +421,9 @@ impl App {
                                     track: &[],
                                     label_width: 0.0,
                                 };
-                                let act = slider(ui, row, mb);
-                                // The knob stops at 8 when it comes near.
-                                if act == Act::Live && (*mb - 8.0).abs() <= 1.0 {
-                                    *mb = 8.0;
-                                }
-                                ui.horizontal(|ui| {
-                                    for n in [2.0, 8.0, 20.0] {
-                                        let on = *mb == n;
-                                        let b = Button::selectable(on, format!("{n} MB"));
-                                        if ui.add(b).clicked() {
-                                            *mb = n;
-                                        }
-                                    }
-                                });
+                                let marks = [(2.0, "2 MB"), (8.0, "8 MB"), (20.0, "20 MB")];
+                                slider_with(ui, row, mb, &marks);
+                                ui.add_space(2.0);
                                 let text =
                                     "Each photo gets the best quality that stays below this.";
                                 ui.label(RichText::new(text).weak().size(11.5));
