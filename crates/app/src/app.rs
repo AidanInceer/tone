@@ -212,6 +212,8 @@ pub struct App {
     pub lens_default: [bool; 2],
     /** Go to the next photo after stars, a label or a flag. */
     pub advance: bool,
+    /** An export goes to the Edits folder of each project, unless the user says so in the dialog. */
+    pub to_edits: bool,
     /** When edit files were last brought up to date. */
     pub edits_at: Instant,
     /** Something changed after that. */
@@ -411,6 +413,7 @@ impl App {
         let lens = cat.setting("lens")?.unwrap_or("11".into());
         let lens_default = [lens.starts_with('1'), lens.ends_with('1')];
         let advance = cat.setting("advance")?.as_deref() != Some("0");
+        let to_edits = cat.setting("export.edits")?.as_deref() != Some("0");
         let folded = cat.setting("folded")?.unwrap_or_default();
         let folded = folded.lines().map(Into::into).collect();
         let project_order = match cat.setting("project.order")?.as_deref() {
@@ -438,6 +441,7 @@ impl App {
             full_used: Instant::now(),
             lens_default,
             advance,
+            to_edits,
             edits_at: Instant::now(),
             // The first start writes files for all earlier edits.
             edits_due: true,
@@ -1469,10 +1473,16 @@ impl App {
                     shrunk,
                     limit,
                     stopped,
-                    folder,
+                    folders,
                 } => {
                     self.work.long_job = None;
                     let mut t = format!("Exported {}", plural(done));
+                    if let [f] = &folders[..] {
+                        let n = f.file_name().unwrap_or_default().to_string_lossy();
+                        t += &format!(" to {n}");
+                    } else {
+                        t += &format!(" to {} folders", folders.len());
+                    }
                     if let Some(mb) = limit.filter(|_| done > 0) {
                         let each = if done > 1 { ", each" } else { "" };
                         t += &format!("{each} below {mb} MB");
@@ -1493,15 +1503,16 @@ impl App {
                     }
                     self.say(t);
                     // Photos that were exported to a project folder show up in it.
-                    if self
-                        .follow
-                        .links
-                        .iter()
-                        .any(|l| folder.starts_with(&l.folder))
-                    {
-                        self.follow_now();
+                    let links = &self.follow.links;
+                    let own = |f: &PathBuf| links.iter().any(|l| f.starts_with(&l.folder));
+                    if folders.iter().any(own) {
+                        self.follow.quiet = true;
+                        self.check_folders();
                     }
-                    self.toast_folder = Some(folder).filter(|_| done > 0);
+                    self.toast_folder = match &folders[..] {
+                        [f] if done > 0 => Some(f.clone()),
+                        _ => None,
+                    };
                 }
             }
         }

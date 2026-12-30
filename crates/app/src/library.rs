@@ -65,7 +65,7 @@ impl App {
     pub fn side_row(&mut self, ui: &mut Ui, s: Source, i: Option<Icon>, label: &str, n: usize) {
         let p = pal(ui);
         let on = self.source == s;
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
         resp.widget_info(|| WidgetInfo::selected(Role::Button, true, on, label));
         let v = ui.style().interact(&resp);
         ui.painter().rect_filled(
@@ -94,7 +94,7 @@ impl App {
         );
         let left = r.left() + if i.is_some() { 31.0 } else { 62.0 };
         let room = count.left() - 8.0 - left;
-        let f = FontId::proportional(12.5);
+        let f = FontId::proportional(13.0);
         line(ui, pos2(left, r.center().y), label, f, p.ink, room);
         if resp.clicked() {
             self.source = s;
@@ -180,7 +180,7 @@ impl App {
                 }
             }
             // When the left panel is open, it has this button already.
-            if (folders || !self.left)
+            if !self.left
                 && solid_button(ui, "Add photos", true)
                     .hint("Add photos (Ctrl+I)")
                     .clicked()
@@ -192,7 +192,7 @@ impl App {
                 if line_button(ui, "Link folder").hint(tip).clicked() {
                     Dialog::link(self);
                 }
-                if line_button(ui, "New project").clicked() {
+                if !self.left && line_button(ui, "New project").clicked() {
                     self.ask_new_project();
                 }
             }
@@ -295,7 +295,7 @@ impl App {
             ui.add_space(8.0);
             let tip =
                 "For photos that are already sorted into folders. Each folder becomes a project.";
-            if line_button(ui, "Choose photos folder").hint(tip).clicked() {
+            if line_button(ui, "Set main folder").hint(tip).clicked() {
                 self.ask_home();
             }
         });

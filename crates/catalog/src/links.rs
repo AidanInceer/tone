@@ -1,7 +1,7 @@
 //! Folders that the library follows. Their photos stay where they are and show up as a project.
 use crate::*;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Mutex,
 };
 
@@ -76,6 +76,17 @@ impl Catalog {
         )?;
         self.leave_out(folder, false)
     }
+    /// Follows the folder of a project that Tone made itself. Photos in it that the user took out of the
+    /// library before stay out.
+    pub fn link_own_folder(&mut self, folder: &Path, trip: &str) -> Result<()> {
+        self.add_link(folder, trip)?;
+        let t = self.db.transaction()?;
+        for f in scan(folder) {
+            let sql = "INSERT OR IGNORE INTO hidden SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM photo WHERE path = ?1)";
+            t.execute(sql, [f.to_string_lossy()])?;
+        }
+        Ok(t.commit()?)
+    }
     /// Stops following a folder. The photos stay in the library.
     pub fn unlink(&self, folder: &Path) -> Result<()> {
         let folder = &*moves::clean(folder);
@@ -121,12 +132,14 @@ impl Catalog {
                 known.insert(p, v);
             }
         }
-        // Files that could not be read are tried again after a restart, not on each check.
-        static BAD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+        // Files that could not be read are tried again when their size changes, not on each check. An export
+        // can still be writing one.
+        let long = |p: &Path| std::fs::metadata(p).map_or(0, |m| m.len());
+        static BAD: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
         let bad = BAD.lock().unwrap().clone();
         let mut fresh: Vec<PathBuf> = now
             .iter()
-            .filter(|p| !known.contains_key(*p) && !bad.contains(*p))
+            .filter(|p| !known.contains_key(*p) && bad.get(*p).is_none_or(|n| *n != long(p)))
             .cloned()
             .collect();
         fresh.sort();
@@ -202,10 +215,13 @@ impl Catalog {
                 }
                 match r {
                     Err(e) => {
-                        BAD.lock().unwrap().insert(f.clone());
+                        BAD.lock().unwrap().insert(f.clone(), long(f));
                         rep.failed.push((f.clone(), format!("{e:#}")));
                     }
                     Ok(mut p) => {
+                        if p.taken.is_empty() {
+                            p.taken = DATES.lock().unwrap().remove(f).unwrap_or_default();
+                        }
                         if p.taken.is_empty() {
                             p.taken = file_time(&t, f)?;
                         }
@@ -344,6 +360,15 @@ fn elsewhere(db: &Connection, p: &Path, size: i64, roots: &[PathBuf]) -> Result<
         }
     }
     Ok(None)
+}
+/// Dates of exported files that hold no date themselves.
+static DATES: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
+/// Tells the library when an exported photo was taken. Otherwise it would get the date of the export.
+pub fn exported(file: &Path, taken: &str) {
+    if !taken.is_empty() {
+        let f = moves::clean(file);
+        DATES.lock().unwrap().insert(f, taken.into());
+    }
 }
 fn read(f: &Path) -> Result<Read> {
     let m = std::fs::metadata(f)?;

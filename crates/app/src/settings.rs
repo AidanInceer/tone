@@ -1078,17 +1078,37 @@ impl App {
             let r = self.cat.set_setting("advance", if on { "1" } else { "0" });
             self.check(r);
         }
+        ui.add_space(14.0);
+        ui.label(RichText::new("Export").font(bold(12.5)));
+        ui.add_space(6.0);
+        let mut on = self.to_edits;
+        let tip = "You can still choose another folder for one export. If this is off, Export uses the last folder.";
+        if check(
+            ui,
+            &mut on,
+            "Export to the Edits folder of each project",
+            tip,
+        ) {
+            self.to_edits = on;
+            let r = self
+                .cat
+                .set_setting("export.edits", if on { "1" } else { "0" });
+            self.check(r);
+        }
     }
     fn files_page(&mut self, ui: &mut Ui) {
-        ui.label(RichText::new("Photos folder").font(bold(12.5)));
+        ui.label(RichText::new("Main folder").font(bold(12.5)));
         ui.add_space(2.0);
         let text = "The folder that holds all your trips or projects. Each folder in it is a project in Tone.";
         ui.label(RichText::new(text).weak().size(11.5));
         ui.add_space(4.0);
         let home = self.home();
         ui.horizontal(|ui| {
-            let t = home.as_ref().map(|h| h.to_string_lossy().to_string());
-            ui.label(t.unwrap_or_else(|| "Not chosen yet".into()));
+            let path = home
+                .as_ref()
+                .map_or(String::new(), |h| h.to_string_lossy().into());
+            let buttons = if home.is_some() { 176.0 } else { 74.0 };
+            path_box(ui, &path, ui.available_width() - buttons);
             let word = if home.is_some() { "Change" } else { "Choose" };
             if line_button(ui, word).clicked() {
                 self.ask_home();
@@ -1102,7 +1122,7 @@ impl App {
         ui.label(RichText::new("Folder for added photos").font(bold(12.5)));
         ui.add_space(6.0);
         if self.home().is_some() {
-            let text = "Only for projects that are not in the photos folder.";
+            let text = "Only for projects that are not in the main folder.";
             ui.label(RichText::new(text).weak().size(11.5));
             ui.add_space(2.0);
         }

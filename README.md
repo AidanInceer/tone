@@ -51,13 +51,13 @@ You see a warning because Tone is new and not signed yet. Tone is made and used 
 2. **Pick the best ones.** Use the arrow keys to look through them, `1` to `5` for stars and `A` to pick. To mark many at once, draw a frame around them and right-click.
 3. **Edit.** Press `Enter` to open a photo, then move the sliders on the right. Double-click a slider to reset it.
 4. **Reuse your edits.** Copy them with `Ctrl+C`, select other photos and paste with `Ctrl+V`.
-5. **Export.** Press `Ctrl+E` and choose a size and a folder. If a website has a limit, choose **File size**, for example 8 MB, and Tone finds the best quality below it.
+5. **Export.** Press `Ctrl+E`. The photo goes to the Edits folder of its project, or you choose another one. If a website has a limit, choose **File size**, for example 8 MB, and Tone finds the best quality below it.
 
 The back and forward buttons on a mouse go between the library and the photo. Press `?` to see all shortcuts. On a Mac, use `Cmd` instead of `Ctrl`.
 
 ### Photos that are already in folders
 
-Do you have one folder with a folder for each trip? Choose it with **Add photos**, **Choose photos folder**. Each trip becomes a project, and you see its subfolders in the left panel.
+Do you have one folder with a folder for each trip? Choose it with **Add photos**, **Set main folder**. Each trip becomes a project, and you see its subfolders in the left panel.
 
 - **Move photos:** select them and drag them to a folder. Hold `Ctrl` to copy them instead. You can also right-click and choose **Move to folder**. `Ctrl+Z` puts moved photos back.
 - **Raw and Edits:** each new project starts with these two folders, for the photos from your camera and the finished ones. For a trip that you already have, right-click it to add them.

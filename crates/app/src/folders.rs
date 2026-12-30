@@ -1,7 +1,7 @@
 //! Folders on disk: the rows below a project, dragging photos to them, and the photos folder.
 use crate::{
     app::*,
-    dialogs::{Dialog, foot, title},
+    dialogs::{Dialog, field, foot, title},
     projects::{Entry, glow, line},
     theme::{Icon, ROUND, bold, icon, pal},
     widgets::*,
@@ -44,6 +44,8 @@ pub struct Place {
     pub folder: PathBuf,
     pub trip: String,
     pub name: String,
+    /** Its icon in a list. */
+    pub mark: String,
 }
 /// Photos that the user drags.
 pub struct Carry {
@@ -217,6 +219,7 @@ impl App {
             folder,
             trip: name.clone(),
             name,
+            mark: e.mark.clone(),
         })
     }
 
@@ -265,6 +268,7 @@ impl App {
                 folder: n.path.clone(),
                 trip: trip.clone(),
                 name: n.name.clone(),
+                mark: String::new(),
             };
             let closed = (n.parent && !open).then(|| n.path.clone());
             self.drop_row(ui, r, closed, || Some(place));
@@ -297,18 +301,53 @@ impl App {
             .or_else(|| saved().map(PathBuf::from))
             .unwrap_or_else(crate::add::tone_folder)
     }
-    /// The folder for finished photos, if these photos are all in one project that has one.
-    pub fn edits_folder(&self, ids: &[i64]) -> Option<(String, PathBuf)> {
-        let trip = &self.photo(*ids.first()?)?.trip;
-        if !ids
-            .iter()
-            .all(|i| self.photo(*i).is_some_and(|p| p.trip == *trip))
-        {
-            return None;
+    /// Where the finished version of a photo goes: the Edits folder next to it, or the one of its project.
+    /// The folder may not be there yet.
+    pub fn edits_for(&self, id: i64) -> Option<PathBuf> {
+        let p = self.photo(id)?;
+        let e = self.project(&p.trip)?;
+        let root = match &e.link {
+            Some(l) => l.clone(),
+            None => self.place_of(e)?.folder,
+        };
+        let ends = || e.tree.iter().filter(|n| n.role == Kind::End);
+        let mut at = p.path.parent();
+        while let Some(d) = at.filter(|d| *d == root || is_in(d, &root)) {
+            // The photo is a finished one itself, or a folder for them is beside it.
+            let hit = ends().find(|n| n.path == d || n.path.parent() == Some(d));
+            if let Some(n) = hit {
+                return Some(n.path.clone());
+            }
+            at = d.parent();
         }
-        let e = self.project(trip)?;
-        let n = e.tree.iter().find(|n| n.role == Kind::End)?;
-        Some((format!("{}, {}", trip, n.name), n.path.clone()))
+        Some(root.join("Edits"))
+    }
+    /// The folders that these photos go to, each with true if it is there already.
+    pub fn edits_folders(&self, ids: &[i64]) -> Vec<(PathBuf, bool)> {
+        let all: BTreeSet<PathBuf> = ids.iter().filter_map(|i| self.edits_for(*i)).collect();
+        all.into_iter().map(|f| (f.clone(), f.is_dir())).collect()
+    }
+    /// Makes the folders for finished photos that are not there yet. Returns false if one cannot be made.
+    pub fn make_edits(&mut self, ids: &[i64]) -> bool {
+        let trips: BTreeSet<String> = ids
+            .iter()
+            .filter_map(|i| Some(self.photo(*i)?.trip.clone()))
+            .collect();
+        for t in trips {
+            if self.folder_of(&t).is_none() {
+                return false;
+            }
+        }
+        for (f, there) in self.edits_folders(ids) {
+            let r = self.cat.make_edits(&f);
+            if self.check(r).is_none() {
+                return false;
+            }
+            if !there {
+                self.learn(&f);
+            }
+        }
+        true
     }
     /// The folder of a project on disk. A project without one gets it now.
     fn folder_of(&mut self, trip: &str) -> Option<PathBuf> {
@@ -318,7 +357,7 @@ impl App {
         }
         let f = self.place_of(e)?.folder;
         let r = std::fs::create_dir_all(&f).map_err(anyhow::Error::from);
-        let r = r.and_then(|_| self.cat.add_link(&f, trip));
+        let r = r.and_then(|_| self.cat.link_own_folder(&f, trip));
         self.check(r)?;
         let r = self.reload();
         self.check(r);
@@ -380,7 +419,7 @@ impl App {
         let b = Rect::from_center_size(pos2(x, y), Vec2::splat(24.0));
         let ink = if on || s.hovered() { p.ink } else { p.dim };
         crate::marks::outline(ui, b, mark, ink);
-        let f = FontId::proportional(13.5);
+        let f = FontId::proportional(13.0);
         let g = ui.painter().layout_no_wrap(name.into(), f.clone(), p.ink);
         line(ui, pos2(left, y), name, f, p.ink, end - left);
         let s = if g.size().x > end - left {
@@ -491,7 +530,11 @@ impl App {
             }
             Some(FolderAct::Export(f)) => {
                 Dialog::export(self);
-                if let Some(Dialog::Export { folder, .. }) = &mut self.dialog {
+                if let Some(Dialog::Export {
+                    folder, elsewhere, ..
+                }) = &mut self.dialog
+                {
+                    *elsewhere = true;
                     *folder = f.to_string_lossy().into();
                 }
             }
@@ -558,16 +601,6 @@ impl App {
             FolderJob::Rename(f) => ("Edit folder", "Save", f),
         };
         title(ui, t);
-        let r = ui.add(
-            TextEdit::singleline(text)
-                .desired_width(f32::INFINITY)
-                .hint_text("Name, for example Edits")
-                .char_limit(100),
-        );
-        if ui.memory(|m| m.focused().is_none()) {
-            r.request_focus();
-        }
-        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let old = at.file_name().unwrap_or_default().to_string_lossy();
         let what = match job {
             FolderJob::New(_) => format!("Tone makes it on disk, in {}", at.display()),
@@ -576,14 +609,21 @@ impl App {
             }
             _ => String::new(),
         };
-        if !what.is_empty() {
-            ui.add_space(4.0);
-            ui.label(RichText::new(what).weak().size(11.5));
-        }
-        ui.add_space(12.0);
-        ui.label(RichText::new("Icon").font(bold(12.5)));
-        ui.add_space(4.0);
-        crate::marks::folder_picker(ui, mark, crate::marks::usual(text));
+        let mut enter = false;
+        field(ui, "Name", |ui| {
+            let t = TextEdit::singleline(text).hint_text("For example Edits");
+            let r = ui.add(t.desired_width(f32::INFINITY).char_limit(100));
+            if ui.memory(|m| m.focused().is_none()) {
+                r.request_focus();
+            }
+            enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            if !what.is_empty() {
+                ui.label(RichText::new(what).weak().size(11.5));
+            }
+        });
+        field(ui, "Icon", |ui| {
+            crate::marks::folder_picker(ui, mark, crate::marks::usual(text));
+        });
         let good = !text.trim().is_empty();
         let (ok, no) = foot(ui, ok, good);
         if !((ok || enter) && good) {
@@ -870,6 +910,7 @@ impl App {
                     folder: n.path.clone(),
                     trip: e.look.name.clone(),
                     name: n.name.clone(),
+                    mark: self.folder_mark(&n.path, &n.name),
                 };
                 v.push((p, n.depth + 1));
             }
@@ -925,20 +966,23 @@ impl App {
                     s.widget_info(|| WidgetInfo::labeled(Role::Button, true, &x.name));
                     let fill = ui.style().interact(&s).weak_bg_fill;
                     ui.painter().rect_filled(r, ROUND, fill);
-                    let left = r.left() + 10.0 + *depth as f32 * 16.0;
+                    let left = r.left() + 10.0 + *depth as f32 * 20.0;
                     let y = r.center().y;
-                    let q = Rect::from_center_size(pos2(left + 7.0, y), Vec2::splat(14.0));
-                    icon(ui.painter(), q, Icon::Folder, p.dim);
+                    // The same icons as in the left panel.
+                    let q = Rect::from_center_size(pos2(left + 9.0, y), Vec2::splat(20.0));
+                    if !x.mark.starts_with("flag:") || !crate::marks::mark(ui, q, &x.mark, 0) {
+                        crate::marks::outline(ui, q, &x.mark, p.dim);
+                    }
                     let f = if *depth == 0 {
                         bold(12.5)
                     } else {
                         FontId::proportional(12.5)
                     };
-                    let w = r.right() - left - 28.0;
-                    let used = line(ui, pos2(left + 22.0, y), &x.name, f, p.ink, w);
+                    let w = r.right() - left - 34.0;
+                    let used = line(ui, pos2(left + 28.0, y), &x.name, f, p.ink, w);
                     // A folder such as "raw" says little without its project.
                     if *depth > 0 && !word.is_empty() {
-                        let at = pos2(left + 32.0 + used, y);
+                        let at = pos2(left + 38.0 + used, y);
                         let f = FontId::proportional(11.5);
                         line(ui, at, &x.trip, f, p.dim, w - used - 10.0);
                     }
@@ -992,38 +1036,19 @@ impl App {
         self.dialog = Some(Dialog::Home(form));
     }
     pub fn home_dialog(&mut self, ui: &mut Ui, f: &mut HomeForm) -> bool {
-        let p = pal(ui);
         if let Some(x) = f.news.as_ref().and_then(|n| n.try_recv().ok()) {
             (f.found, f.news) = (Some(x), None);
         }
-        title(ui, "Photos folder");
+        title(ui, "Main folder");
         let text = "Choose the folder that holds all your trips or projects. Each folder in it becomes a project in Tone, with its subfolders.";
         ui.label(text);
         ui.add_space(10.0);
         let none = f.folder.as_os_str().is_empty();
         ui.horizontal(|ui| {
-            let (r, _) =
-                ui.allocate_exact_size(vec2(ui.available_width() - 74.0, 28.0), Sense::hover());
-            ui.painter().rect_filled(r, ROUND, p.stage);
-            let q = Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), Vec2::splat(15.0));
-            icon(ui.painter(), q, Icon::Folder, p.dim);
-            let t = if none {
-                "No folder yet".into()
-            } else {
-                f.folder.to_string_lossy()
-            };
-            let ink = if none { p.dim } else { p.ink };
-            let at = r.left_center() + vec2(30.0, 0.0);
-            line(
-                ui,
-                at,
-                &t,
-                FontId::proportional(12.5),
-                ink,
-                r.width() - 38.0,
-            );
+            let wide = ui.available_width() - 74.0;
+            path_box(ui, &f.folder.to_string_lossy(), wide);
             if line_button(ui, "Browse").clicked() {
-                let mut d = rfd::FileDialog::new().set_title("Choose your photos folder");
+                let mut d = rfd::FileDialog::new().set_title("Choose your main folder");
                 if !none {
                     d = d.set_directory(&f.folder);
                 }

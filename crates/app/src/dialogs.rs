@@ -2,7 +2,7 @@
 use crate::{
     app::*,
     marks,
-    theme::{bold, pal},
+    theme::{Icon, bold, icon, pal},
     widgets::*,
     work::ExportItem,
 };
@@ -37,6 +37,10 @@ pub enum Dialog {
         set: Settings,
         folder: String,
         which: Which,
+        /** Save to `folder`, and not to the Edits folder of each project. */
+        elsewhere: bool,
+        /** The Edits folders for these photos, and if they are there. */
+        edits: Vec<(PathBuf, bool)>,
     },
     Paste {
         to: usize,
@@ -104,6 +108,8 @@ impl Dialog {
             camera_data: get("export.exif").is_none_or(|v| v == "1"),
         };
         a.dialog = Some(Self::Export {
+            elsewhere: !a.to_edits,
+            edits: a.edits_folders(&ids),
             ids,
             set,
             folder,
@@ -150,21 +156,20 @@ impl Dialog {
         });
     }
 }
-fn field(ui: &mut Ui, l: &str, body: impl FnOnce(&mut Ui)) {
+/// One row of a dialog: a name on the left, and its control on the right. All rows have the same rhythm.
+pub fn field(ui: &mut Ui, l: &str, body: impl FnOnce(&mut Ui)) {
+    const NAME: f32 = 108.0;
+    const HIGH: f32 = 28.0;
     let p = pal(ui);
-    ui.horizontal(|ui| {
-        ui.set_min_height(28.0);
-        ui.allocate_ui_with_layout(
-            vec2(104.0, 24.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.set_width(104.0);
-                ui.label(RichText::new(l).color(p.dim));
-            },
-        );
-        ui.vertical(body);
-    });
-    ui.add_space(3.0);
+    let r = ui.available_rect_before_wrap();
+    let at = pos2(r.left(), r.top() + HIGH / 2.0);
+    let f = FontId::proportional(12.5);
+    ui.painter().text(at, Align2::LEFT_CENTER, l, f, p.dim);
+    let place = UiBuilder::new().max_rect(r.with_min_x(r.left() + NAME));
+    let out = ui.scope_builder(place, body);
+    // The next row starts at the same distance, also below a control that is not as high.
+    let used = out.response.rect.height();
+    ui.add_space((HIGH - used).max(0.0) + 6.0);
 }
 pub fn title(ui: &mut Ui, t: &str) {
     ui.label(RichText::new(t).font(bold(15.0)));
@@ -194,6 +199,39 @@ fn with_version(name: String, version: &Option<String>) -> String {
         None => name,
     }
 }
+/// Shows which Edits folders an export goes to, and says so if Tone has to make one.
+fn edits_rows(ui: &mut Ui, edits: &[(PathBuf, bool)]) {
+    let p = pal(ui);
+    for (f, there) in edits.iter().take(3) {
+        let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+        let q = Rect::from_center_size(r.left_center() + vec2(8.0, 0.0), Vec2::splat(15.0));
+        icon(ui.painter(), q, Icon::Folder, p.dim);
+        // The project and the folder say enough. The full path is in the hint.
+        let mut names: Vec<_> = f
+            .iter()
+            .rev()
+            .take(2)
+            .map(|n| n.to_string_lossy())
+            .collect();
+        names.reverse();
+        let mut t = names.join(", ");
+        if !there {
+            t += " (Tone makes this folder)";
+        }
+        let at = r.left_center() + vec2(24.0, 0.0);
+        let f13 = FontId::proportional(13.0);
+        crate::projects::line(ui, at, &t, f13, p.ink, r.width() - 24.0);
+        s.hint(f.to_string_lossy());
+    }
+    if edits.len() > 3 {
+        let new = edits[3..].iter().filter(|e| !e.1).count();
+        let mut t = format!("and {} more, each in its own project", edits.len() - 3);
+        if new > 0 {
+            t += &format!(". Tone makes {new} of them");
+        }
+        ui.label(RichText::new(t).weak());
+    }
+}
 pub fn folder_row(ui: &mut Ui, v: &mut String) {
     ui.horizontal(|ui| {
         ui.add(TextEdit::singleline(v).desired_width(ui.available_width() - 74.0));
@@ -207,10 +245,23 @@ pub fn folder_row(ui: &mut Ui, v: &mut String) {
 
 impl App {
     /// Exports photos in the background. Each entry is a photo, its version if that is in the name, and a step.
-    fn start_export(&mut self, list: &[(i64, Option<String>, usize)], set: &Settings) {
+    /// Without a folder, each photo goes to the Edits folder of its project. Returns false if that cannot be.
+    fn start_export(
+        &mut self,
+        list: &[(i64, Option<String>, usize)],
+        set: &Settings,
+        folder: Option<PathBuf>,
+    ) -> bool {
+        if folder.is_none() {
+            let ids: Vec<i64> = list.iter().map(|l| l.0).collect();
+            if !self.make_edits(&ids) {
+                return false;
+            }
+        }
         let mut items = vec![];
         for (id, version, tip) in list {
-            let Some(x) = self.photo(*id).cloned() else {
+            let to = folder.clone().or_else(|| self.edits_for(*id));
+            let (Some(x), Some(folder)) = (self.photo(*id).cloned(), to) else {
                 continue;
             };
             let name = with_version(x.name(), version);
@@ -218,31 +269,38 @@ impl App {
                 edit: self.history(*id).commits()[*tip].edit.clone(),
                 stem: photo_export::file_stem(&set.template, &name, &x.taken, &x.trip),
                 path: x.path,
+                folder,
+                taken: x.taken,
             });
         }
         self.work.export(items, set.clone());
+        true
     }
     /// Exports with the settings of the last export, without asking.
     pub fn export_again(&mut self) {
         Dialog::export(self);
         let Some(Dialog::Export {
-            ids, set, folder, ..
-        }) = &mut self.dialog
+            ids,
+            set,
+            folder,
+            elsewhere,
+            ..
+        }) = &self.dialog
         else {
             return;
         };
-        if self.cat.setting("export.folder").ok().flatten().is_none() {
+        if self.cat.setting("export.format").ok().flatten().is_none() {
             // Nothing was exported yet, so the user has to choose first.
             return;
         }
-        let (ids, mut set, folder) = (ids.clone(), set.clone(), folder.clone());
+        let to = elsewhere.then(|| PathBuf::from(folder.trim()));
+        let (ids, set) = (ids.clone(), set.clone());
         self.dialog = None;
-        set.folder = PathBuf::from(folder.trim());
         let list: Vec<_> = ids
             .iter()
             .map(|i| (*i, None, self.history(*i).head()))
             .collect();
-        self.start_export(&list, &set);
+        self.start_export(&list, &set, to);
     }
     /// Forgets photos that left the library.
     fn drop_photos(&mut self, ids: &[i64]) {
@@ -343,6 +401,8 @@ impl App {
                 set,
                 folder,
                 which,
+                elsewhere,
+                edits,
             } => {
                 // Photo, its version if that is part of the name, and the edits.
                 let mut list = vec![];
@@ -377,16 +437,18 @@ impl App {
                             (Which::Current, "Current one"),
                             (Which::All, "All versions"),
                         ];
-                        segments(ui, which, &items);
+                        segments_sized(ui, which, &items, ui.available_width());
                     });
                 }
                 field(ui, "Format", |ui| {
-                    segments(ui, &mut set.format, &Format::ALL.map(|f| (f, f.label())));
+                    let all = Format::ALL.map(|f| (f, f.label()));
+                    segments_sized(ui, &mut set.format, &all, ui.available_width());
                 });
                 if set.format == Format::Jpeg {
                     let mut by = set.limit.is_some();
                     field(ui, "Set by", |ui| {
-                        if segments(ui, &mut by, &[(false, "Quality"), (true, "File size")]) {
+                        let all = [(false, "Quality"), (true, "File size")];
+                        if segments_sized(ui, &mut by, &all, ui.available_width()) {
                             let last = self.cat.setting("export.mb").ok().flatten();
                             let last = last.and_then(|m| m.parse().ok()).unwrap_or(8.0);
                             set.limit = by.then_some(last);
@@ -445,15 +507,31 @@ impl App {
                             }
                         });
                 });
+                let edits_on = self.to_edits;
                 field(ui, "Folder", |ui| {
-                    folder_row(ui, folder);
-                    // Finished photos usually go to the folder for them in the same project.
-                    let Some((name, f)) = self.edits_folder(ids) else {
+                    if !*elsewhere {
+                        edits_rows(ui, edits);
+                    }
+                    if edits_on {
+                        let tip =
+                            "For this export only. The next one goes to the Edits folder again.";
+                        check(ui, elsewhere, "Save somewhere else", tip);
+                    }
+                    if !*elsewhere {
                         return;
-                    };
-                    let f = f.to_string_lossy().to_string();
-                    if *folder != f && line_button(ui, &format!("Use {name}")).hint(&f).clicked() {
-                        *folder = f;
+                    }
+                    folder_row(ui, folder);
+                    if edits_on {
+                        return;
+                    }
+                    // The Edits folder is one click away when it is not the default.
+                    if let [(f, true)] = &edits[..] {
+                        let f = f.to_string_lossy().to_string();
+                        if *folder != f
+                            && line_button(ui, "Use the Edits folder").hint(&f).clicked()
+                        {
+                            *folder = f;
+                        }
                     }
                 });
                 field(ui, "File name", |ui| {
@@ -499,11 +577,13 @@ impl App {
                 let (ok, no) = foot(
                     ui,
                     &format!("Export {}", plural(list.len())),
-                    !folder.trim().is_empty() && !set.template.trim().is_empty(),
+                    !(*elsewhere && folder.trim().is_empty()) && !set.template.trim().is_empty(),
                 );
                 if ok {
+                    if *elsewhere {
+                        let _ = self.cat.set_setting("export.folder", folder.trim());
+                    }
                     for (k, v) in [
-                        ("export.folder", folder.clone()),
                         ("export.format", set.format.label().into()),
                         ("export.quality", set.quality.to_string()),
                         (
@@ -525,8 +605,10 @@ impl App {
                     if let Some(mb) = set.limit {
                         let _ = self.cat.set_setting("export.mb", &mb.to_string());
                     }
-                    set.folder = PathBuf::from(folder.trim());
-                    self.start_export(&list, set);
+                    let to = elsewhere.then(|| PathBuf::from(folder.trim()));
+                    if !self.start_export(&list, set, to) {
+                        return true;
+                    }
                 }
                 !(ok || no)
             }

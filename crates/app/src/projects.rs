@@ -2,7 +2,6 @@
 use crate::{
     app::*,
     dialogs::Dialog,
-    library::day_title,
     marks::mark,
     panels::head_button,
     theme::{Icon, ROUND, bold, icon, pal},
@@ -46,6 +45,8 @@ pub struct Follow {
     pub busy: Option<(String, usize, usize)>,
     /** The user asked for this check, so report also if nothing changed. */
     loud: bool,
+    /** The next check follows an export, which has a message of its own. */
+    pub quiet: bool,
     last: Option<Instant>,
     reloaded: Instant,
     stopped: bool,
@@ -61,6 +62,7 @@ impl Default for Follow {
             cost: Duration::ZERO,
             busy: None,
             loud: false,
+            quiet: false,
             last: None,
             reloaded: Instant::now(),
             stopped: false,
@@ -105,27 +107,16 @@ pub fn name_of(d: &Path) -> String {
         n
     }
 }
-fn dates(e: &Entry) -> String {
-    let (a, b) = (
-        e.first.get(..10).unwrap_or(""),
-        e.last.get(..10).unwrap_or(""),
-    );
-    if a.is_empty() || b.is_empty() {
-        return String::new();
-    }
-    let (from, to) = (day_title(a), day_title(b));
-    // "1 to 11 August 2024" says as much as two full dates.
-    let from = match (a[..4] == b[..4], a[..7] == b[..7]) {
-        (_, true) => from.split(' ').next().unwrap_or("").to_string(),
-        (true, _) => from
-            .rsplit_once(' ')
-            .map_or(String::new(), |f| f.0.to_string()),
-        _ => from,
+/// The first and the last day as numbers, such as "04/10/2026 to 17/10/2026". `short` leaves out the century.
+fn dates(first: &str, last: &str, short: bool) -> String {
+    let day = |t: &str| {
+        let (y, m, d) = (t.get(..4)?, t.get(5..7)?, t.get(8..10)?);
+        Some(format!("{d}/{m}/{}", if short { &y[2..] } else { y }))
     };
-    if a == b {
-        to
-    } else {
-        format!("{from} to {to}")
+    match (day(first), day(last)) {
+        (Some(a), Some(b)) if a == b => a,
+        (Some(a), Some(b)) => format!("{a} to {b}"),
+        _ => String::new(),
     }
 }
 
@@ -428,7 +419,7 @@ impl App {
             let room = end - left - 2.0;
             let f = FontId::proportional;
             let y = r.center().y;
-            line(ui, pos2(left, y - 8.0), name, f(12.5), p.ink, room);
+            line(ui, pos2(left, y - 8.0), name, bold(13.0), p.ink, room);
             line(
                 ui,
                 pos2(left, y + 8.0),
@@ -676,17 +667,27 @@ impl App {
                     p.ink,
                     end - x,
                 );
-                let days = dates(e);
-                let sub = if days.is_empty() {
-                    plural(e.count)
-                } else {
-                    format!("{}, {days}", plural(e.count))
-                };
                 let f = FontId::proportional(12.0);
+                let sub = |short: bool| {
+                    let days = dates(&e.first, &e.last, short);
+                    if days.is_empty() {
+                        plural(e.count)
+                    } else {
+                        format!("{}, {days}", plural(e.count))
+                    }
+                };
+                let wide = |t: &str| {
+                    let g = ui.painter().layout_no_wrap(t.into(), f.clone(), p.dim);
+                    g.size().x
+                };
+                let mut sub_text = sub(false);
+                if wide(&sub_text) > r.right() - x {
+                    sub_text = sub(true);
+                }
                 line(
                     ui,
                     pos2(x, c.bottom() + 36.0),
-                    &sub,
+                    &sub_text,
                     f,
                     p.dim,
                     r.right() - x,
@@ -735,6 +736,12 @@ impl App {
             None => {
                 let p = crate::theme::look(self.ctx.theme() == Theme::Dark);
                 q.rect_filled(r, round, crate::skins::mix(p.panel, p.ink, 0.09));
+                if id.is_none() {
+                    // No photo yet. An empty box alone looks broken.
+                    let z = (r.height() * 0.42).min(26.0);
+                    let c = Rect::from_center_size(r.center(), Vec2::splat(z));
+                    icon(q, c, Icon::Folder, p.dim);
+                }
             }
         }
     }
@@ -824,6 +831,7 @@ impl App {
     pub fn followed(&mut self, all: Vec<(String, anyhow::Result<SyncReport>)>) {
         self.follow.busy = None;
         let loud = std::mem::take(&mut self.follow.loud);
+        let quiet = std::mem::take(&mut self.follow.quiet) && !loud;
         let mut count = 0;
         let (mut added, mut removed, mut failed, mut bad) = (vec![], 0, 0, None);
         for (trip, r) in all {
@@ -861,7 +869,7 @@ impl App {
         if let Some(b) = bad.filter(|_| loud) {
             t = vec![b];
         }
-        if !t.is_empty() {
+        if !t.is_empty() && !quiet {
             self.say(t.join(". "));
         }
     }
@@ -933,9 +941,9 @@ fn projects_menu(ui: &mut Ui, r: Rect, order: ProjectOrder, home: bool) -> Optio
             }
         };
         let t = if home {
-            "Change photos folder"
+            "Change main folder"
         } else {
-            "Choose photos folder"
+            "Set main folder"
         };
         hit(ui, false, t, Ask::Home);
         hit(ui, false, "Check for new photos", Ask::Check);
@@ -971,6 +979,14 @@ pub fn line(ui: &Ui, left_middle: Pos2, t: &str, f: FontId, c: Color32, width: f
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dates_as_numbers() {
+        let (a, b) = ("2026-10-04 09:00:00", "2026-10-17 10:00:00");
+        assert_eq!(dates(a, b, false), "04/10/2026 to 17/10/2026");
+        assert_eq!(dates(a, b, true), "04/10/26 to 17/10/26");
+        assert_eq!(dates(a, a, false), "04/10/2026");
+        assert_eq!(dates("", "", false), "");
+    }
     #[test]
     fn folder_names() {
         assert_eq!(

@@ -395,6 +395,25 @@ pub fn segments_sized<T: PartialEq + Copy>(
     }
     hit
 }
+/// A folder that is chosen with a button: its path in a quiet box. An empty path says that there is none.
+pub fn path_box(ui: &mut Ui, path: &str, width: f32) {
+    let p = pal(ui);
+    let (r, s) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    ui.painter().rect_filled(r, ROUND, p.stage);
+    let q = Rect::from_center_size(r.left_center() + vec2(16.0, 0.0), Vec2::splat(15.0));
+    icon(ui.painter(), q, Icon::Folder, p.dim);
+    let (t, ink) = if path.is_empty() {
+        ("No folder yet", p.dim)
+    } else {
+        (path, p.ink)
+    };
+    let (at, f) = (
+        r.left_center() + vec2(30.0, 0.0),
+        FontId::proportional(12.5),
+    );
+    crate::projects::line(ui, at, t, f, ink, r.width() - 38.0);
+    s.hint(path);
+}
 /// Light and dark switch: a sun and a moon with a sliding knob. Returns true when clicked.
 pub fn sun_moon(ui: &mut Ui) -> bool {
     let p = pal(ui);

@@ -51,6 +51,9 @@ pub struct ExportItem {
     pub path: PathBuf,
     pub edit: EditState,
     pub stem: String,
+    pub folder: PathBuf,
+    /** When the photo was taken. */
+    pub taken: String,
 }
 pub enum Msg {
     Fringe {
@@ -105,7 +108,7 @@ pub enum Msg {
         limit: Option<f32>,
         stopped: bool,
         /// Where the files are.
-        folder: PathBuf,
+        folders: Vec<PathBuf>,
     },
 }
 /// Why photos move to other folders.
@@ -412,7 +415,7 @@ impl Workers {
                 Ok(now)
             });
             let links: Vec<Link> = links.unwrap_or_else(|e| {
-                all.push(("the photos folder".into(), Err(e)));
+                all.push(("the main folder".into(), Err(e)));
                 vec![]
             });
             for l in links {
@@ -435,7 +438,7 @@ impl Workers {
             if !stop.load(Ordering::Relaxed)
                 && let Err(e) = Catalog::open(&db).and_then(|mut c| c.drop_gone())
             {
-                all.push(("the photos folder".into(), Err(e)));
+                all.push(("the main folder".into(), Err(e)));
             }
             let _ = tx.send(Msg::Followed(all));
             ctx.request_repaint();
@@ -444,6 +447,9 @@ impl Workers {
     pub fn export(&mut self, items: Vec<ExportItem>, set: Settings) {
         self.stop.store(false, Ordering::Relaxed);
         let total = items.len();
+        let mut folders: Vec<PathBuf> = items.iter().map(|i| i.folder.clone()).collect();
+        folders.sort();
+        folders.dedup();
         self.long_job = Some(("Exporting", 0, total));
         let (tx, ctx, r, stop) = (
             self.tx.clone(),
@@ -463,10 +469,15 @@ impl Workers {
                             let Some(i) = left.lock().unwrap().0.next() else {
                                 break;
                             };
+                            let set = Settings {
+                                folder: i.folder,
+                                ..(*set).clone()
+                            };
                             let res = photo_export::export(&r, &i.path, &i.edit, &set, &i.stem);
                             let mut g = left.lock().unwrap();
                             match res {
                                 Ok(o) => {
+                                    photo_catalog::exported(&o.path, &i.taken);
                                     g.1 += 1;
                                     g.3 += usize::from(o.shrunk.is_some());
                                 }
@@ -489,7 +500,7 @@ impl Workers {
                     .limit
                     .filter(|_| set.format == photo_export::Format::Jpeg),
                 stopped: g.1 + failed.len() < total,
-                folder: set.folder.clone(),
+                folders,
                 failed,
             });
             ctx.request_repaint();

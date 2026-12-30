@@ -1,7 +1,7 @@
 //! "Add photos": one dialog that copies photos into Tone or links a folder, for a new or an existing project.
 use crate::{
     app::*,
-    dialogs::{Dialog, foot, title},
+    dialogs::{Dialog, field, foot, title},
     projects::{line, name_of},
     theme::{Icon, LINE, bold, icon, pal},
     widgets::*,
@@ -295,36 +295,20 @@ impl Dialog {
         }
     }
 }
-/// A title on the left and a control on the right, with the same places in each row.
-fn row(ui: &mut Ui, t: &str, body: impl FnOnce(&mut Ui)) {
-    let p = pal(ui);
-    ui.add_space(12.0);
-    ui.label(RichText::new(t).font(bold(12.5)).color(p.ink));
-    ui.add_space(5.0);
-    body(ui);
-}
-
 impl App {
     pub fn add_body(&mut self, ui: &mut Ui, f: &mut AddForm) -> bool {
         let p = pal(ui);
         f.listen(ui.ctx());
         title(ui, "Add photos");
         self.source_box(ui, f);
-        ui.add_space(4.0);
         if f.from.is_empty() && f.home.is_none() {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("All your trips are in one folder?").weak());
-                let tip = "Shows every folder in it as a project, with its subfolders.";
-                if line_button(ui, "Choose photos folder").hint(tip).clicked() {
-                    self.ask_home();
-                }
-            });
+            self.home_offer(ui);
         }
+        ui.add_space(12.0);
 
         let one_folder = matches!(&f.from[..], [d] if d.is_dir());
         if one_folder {
-            row(ui, "Files", |ui| {
+            field(ui, "Files", |ui| {
                 let items = [(true, "Link the folder"), (false, "Copy into Tone")];
                 segments(ui, &mut f.link, &items);
                 let text = if f.link {
@@ -340,7 +324,7 @@ impl App {
         if f.link && f.to == To::Split {
             f.to = To::New;
         }
-        row(ui, "Project", |ui| {
+        field(ui, "Project", |ui| {
             let mut items = vec![(To::New, "New project")];
             // A project can follow one folder.
             let free = |f: &AddForm, e: &crate::projects::Entry| !f.link || e.link.is_none();
@@ -359,7 +343,10 @@ impl App {
             if groups > 1 && !f.link {
                 items.push((To::Split, "One for each folder"));
             }
-            segments(ui, &mut f.to, &items);
+            // One choice is no choice.
+            if items.len() > 1 {
+                segments(ui, &mut f.to, &items);
+            }
             match f.to {
                 To::New => {
                     let t = TextEdit::singleline(&mut f.name).char_limit(80);
@@ -404,7 +391,7 @@ impl App {
             }
         });
         if !f.link {
-            row(ui, "Preset", |ui| {
+            field(ui, "Preset", |ui| {
                 boxed(ui);
                 ComboBox::from_id_salt("pre")
                     .width(ui.available_width())
@@ -416,7 +403,6 @@ impl App {
                         }
                     });
             });
-            ui.add_space(12.0);
             let name = match f.to {
                 To::New => f.name.trim().to_string(),
                 To::Existing => f.project.clone(),
@@ -434,30 +420,35 @@ impl App {
             let linked =
                 f.to == To::Existing && self.project(&name).is_some_and(|e| e.link.is_some());
             let fixed = linked || f.to != To::Existing && f.home.is_some();
-            ui.horizontal(|ui| {
-                let (r, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width() - 66.0, 28.0), Sense::hover());
-                let q = Rect::from_center_size(r.left_center() + vec2(9.0, 0.0), Vec2::splat(15.0));
-                icon(ui.painter(), q, Icon::Folder, p.dim);
-                let t = at.to_string_lossy();
-                line(
-                    ui,
-                    r.left_center() + vec2(24.0, 0.0),
-                    &t,
-                    FontId::proportional(12.0),
-                    p.dim,
-                    r.width() - 24.0,
-                );
-                let tip =
-                    "Choose another Tone folder. Photos that are already in Tone do not move.";
-                if !fixed
-                    && line_button(ui, "Change").hint(tip).clicked()
-                    && let Some(d) = rfd::FileDialog::new()
-                        .set_directory(&f.folder)
-                        .pick_folder()
-                {
-                    f.folder = d.to_string_lossy().into();
-                }
+            field(ui, "Saved in", |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width() - 66.0, 28.0),
+                        Sense::hover(),
+                    );
+                    let q =
+                        Rect::from_center_size(r.left_center() + vec2(9.0, 0.0), Vec2::splat(15.0));
+                    icon(ui.painter(), q, Icon::Folder, p.dim);
+                    let t = at.to_string_lossy();
+                    line(
+                        ui,
+                        r.left_center() + vec2(24.0, 0.0),
+                        &t,
+                        FontId::proportional(12.0),
+                        p.dim,
+                        r.width() - 24.0,
+                    );
+                    let tip =
+                        "Choose another Tone folder. Photos that are already in Tone do not move.";
+                    if !fixed
+                        && line_button(ui, "Change").hint(tip).clicked()
+                        && let Some(d) = rfd::FileDialog::new()
+                            .set_directory(&f.folder)
+                            .pick_folder()
+                    {
+                        f.folder = d.to_string_lossy().into();
+                    }
+                });
             });
         }
         let n = f.files() - f.found.as_ref().map_or(0, |x| x.known).min(f.files());
@@ -480,6 +471,30 @@ impl App {
             return !self.add_now(f);
         }
         !no
+    }
+    /// A row of its own for people whose trips are in one folder already.
+    fn home_offer(&mut self, ui: &mut Ui) {
+        let p = pal(ui);
+        ui.add_space(8.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
+        let ui = &mut ui.new_child(UiBuilder::new().max_rect(r));
+        ui.painter().rect_filled(r, 12.0, p.stage);
+        let q = Rect::from_center_size(r.left_center() + vec2(26.0, 0.0), Vec2::splat(20.0));
+        icon(ui.painter(), q, Icon::Stack, p.ink);
+        let (w, y) = (128.0, r.center().y);
+        let b = Rect::from_min_size(pos2(r.right() - w - 14.0, y - 15.0), vec2(w, 30.0));
+        let (x, room) = (r.left() + 50.0, b.left() - r.left() - 62.0);
+        let t = "Are all your trips in one folder?";
+        line(ui, pos2(x, y - 9.0), t, bold(13.0), p.ink, room);
+        let t = "Tone shows each trip as a project, with its subfolders.";
+        let small = FontId::proportional(12.0);
+        line(ui, pos2(x, y + 9.0), t, small, p.dim, room);
+        let choose = Button::new("Set main folder")
+            .fill(p.raise)
+            .stroke(Stroke::new(LINE, p.line));
+        if ui.put(b, choose).clicked() {
+            self.ask_home();
+        }
     }
     /// Starts the import or the link. Returns false if the user must change something first.
     fn add_now(&mut self, f: &mut AddForm) -> bool {
@@ -513,6 +528,8 @@ impl App {
     fn source_box(&mut self, ui: &mut Ui, f: &mut AddForm) {
         let p = pal(ui);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 138.0), Sense::hover());
+        // What stands in the box must not move the rows below it.
+        let ui = &mut ui.new_child(UiBuilder::new().max_rect(r));
         ui.painter().rect_filled(r, 12.0, p.stage);
         let over = ui.input(|i| !i.raw.hovered_files.is_empty());
         let edge = Stroke::new(
@@ -558,7 +575,7 @@ impl App {
                 FontId::proportional(13.5),
                 p.ink,
             );
-            let mut names = vec!["Choose folder".to_string(), "Choose photos".into()];
+            let mut names = vec!["Choose a folder".to_string(), "Choose files".into()];
             names.extend(f.cards.iter().map(|c| {
                 format!(
                     "Memory card {}",

@@ -111,6 +111,13 @@ impl Catalog {
             let _ = std::fs::remove_dir(dir);
         })
     }
+    /// Makes a folder for finished photos, if it is not there.
+    pub fn make_edits(&self, folder: &Path) -> Result<()> {
+        if folder.is_dir() {
+            return Ok(());
+        }
+        make_dir(folder)
+    }
     /// Makes Raw and Edits in a project folder if it has no folder of that kind. Returns the new ones.
     pub fn add_basics(&self, dir: &Path) -> Result<Vec<PathBuf>> {
         let have: Vec<Role> = folders_in(dir)?

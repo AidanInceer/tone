@@ -630,8 +630,8 @@ pub fn folder_picker(ui: &mut Ui, mark: &mut String, usual: &str) {
                 (name, name)
             };
             let on = *mark == name;
-            let (r, hit) = choice(ui, Vec2::splat(38.0), on, tip);
-            outline(ui, r.shrink(7.0), show, if on { p.ink } else { p.dim });
+            let (r, hit) = choice(ui, Vec2::splat(32.0), on, tip);
+            outline(ui, r.shrink(5.0), show, if on { p.ink } else { p.dim });
             if hit {
                 *mark = name.into();
             }
@@ -680,7 +680,7 @@ pub fn picker(ui: &mut Ui, mark: &mut String, colour: &mut u8, none: (&str, u8, 
     let p = pal(ui);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-        let (r, hit) = choice(ui, Vec2::splat(34.0), mark.is_empty(), none.2);
+        let (r, hit) = choice(ui, Vec2::splat(32.0), mark.is_empty(), none.2);
         if !self::mark(ui, r.shrink(4.0), none.0, none.1) {
             icon(ui.painter(), r.shrink(9.0), Icon::One, p.dim);
         }
@@ -688,7 +688,7 @@ pub fn picker(ui: &mut Ui, mark: &mut String, colour: &mut u8, none: (&str, u8, 
             mark.clear();
         }
         for (name, _) in ICONS {
-            let (r, hit) = choice(ui, Vec2::splat(34.0), *mark == name, name);
+            let (r, hit) = choice(ui, Vec2::splat(32.0), *mark == name, name);
             self::mark(ui, r.shrink(4.0), name, *colour);
             if hit {
                 *mark = name.into();

@@ -515,7 +515,14 @@ fn script() -> Vec<Do> {
         Shot("13c-settings"),
         Call("export versions", |a| {
             Dialog::export(a);
-            if let Some(Dialog::Export { which, folder, .. }) = &mut a.dialog {
+            if let Some(Dialog::Export {
+                which,
+                folder,
+                elsewhere,
+                ..
+            }) = &mut a.dialog
+            {
+                *elsewhere = true;
                 *which = crate::dialogs::Which::All;
                 *folder = "C:/dev/photoeditor/target/check/tone/export".into();
             }
@@ -1199,6 +1206,7 @@ fn big() -> Vec<Do> {
                 folder: q.tree[0].path.clone(),
                 trip: q.look.name.clone(),
                 name: "there".into(),
+                mark: String::new(),
             };
             let ids = a.targets();
             a.shots.log.push(format!("sends {}", ids.len()));
@@ -1251,7 +1259,11 @@ fn home() -> Vec<Do> {
         Call("welcome", |_| {}),
         Wait(10),
         Shot("a-welcome"),
+        Call("first add", |a| Dialog::add(a)),
+        Wait(40),
+        Shot("a2-add-first"),
         Call("ask", |a| {
+            a.dialog = None;
             a.ask_home();
             if let Some(Dialog::Home(f)) = &mut a.dialog {
                 let d = std::env::var_os("PHOTO_HOME").unwrap();
@@ -1334,7 +1346,7 @@ fn home() -> Vec<Do> {
             let ids = a.targets();
             a.ask_send(ids, true);
         }),
-        Wait(10),
+        Wait(40),
         Shot("i-send"),
         Call("copy", |a| {
             a.dialog = None;
@@ -1343,6 +1355,7 @@ fn home() -> Vec<Do> {
                 folder: d,
                 trip: "26-08 - Spain".into(),
                 name: "EDITS".into(),
+                mark: String::new(),
             };
             let ids = a.targets();
             a.send(ids, to, true);
@@ -1499,6 +1512,87 @@ fn home() -> Vec<Do> {
         Shot("v2-snapped"),
         Slide("Megabytes", 0.30),
         Call("size", size_note),
+        // Photos from three projects. One of them has no folder for finished photos.
+        Call("many", |a| {
+            a.dialog = None;
+            a.source = Source::All;
+            let want = [
+                "26-08 - Spain",
+                "Framed",
+                "26-10 - Japan and Korea",
+                "24-05 Africa",
+                "25-07 - Italy",
+            ];
+            let first = |t: &str| a.photos.iter().find(|p| p.trip == t).map(|p| p.id);
+            a.sel = want.into_iter().filter_map(first).collect();
+            Dialog::export(a);
+        }),
+        Wait(40),
+        Shot("w-many"),
+        Call("one new", |a| {
+            a.dialog = None;
+            let f = a
+                .photos
+                .iter()
+                .find(|p| p.trip == "24-05 Africa")
+                .unwrap()
+                .id;
+            let s = a
+                .photos
+                .iter()
+                .find(|p| p.trip == "26-08 - Spain")
+                .unwrap()
+                .id;
+            a.sel = [f, s].into();
+            Dialog::export(a);
+        }),
+        Wait(40),
+        Shot("w2-new-folder"),
+        Call("go", |a| {
+            a.dialog = None;
+            a.cat.set_setting("export.format", "JPEG").unwrap();
+            a.export_again();
+        }),
+        Wait(5),
+        Settle,
+        Shot("w3-exported"),
+        Call("exported", |a| {
+            note(a, "exported");
+            let v = photo_catalog::scan(&a.home().unwrap());
+            let v: Vec<_> = v
+                .iter()
+                .filter(|p| {
+                    p.to_string_lossy().contains("20")
+                        && p.components()
+                            .any(|c| c.as_os_str().eq_ignore_ascii_case("edits"))
+                })
+                .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("20"))
+                .map(|p| p.display().to_string())
+                .collect();
+            a.shots
+                .log
+                .push(format!("new files: {v:?}, dialog {}", a.dialog.is_some()));
+        }),
+        Call("somewhere", |a| {
+            Dialog::export(a);
+            if let Some(Dialog::Export { elsewhere, .. }) = &mut a.dialog {
+                *elsewhere = true;
+            }
+        }),
+        Wait(40),
+        Shot("w4-elsewhere"),
+        Call("cards", |a| {
+            a.dialog = None;
+            a.sel.clear();
+            a.set_view(View::Folders);
+        }),
+        Wait(30),
+        Shot("x-cards"),
+        Call("days", |a| {
+            a.set_view(View::Days);
+            a.source = Source::Project("26-10 - Japan and Korea".into());
+            a.sel = a.list().into_iter().take(2).collect();
+        }),
         Call("sides", |a| {
             a.dialog = None;
             a.shots.log.push(format!("sides, start {:?}", a.mode));
@@ -1998,6 +2092,8 @@ fn bench_tools() -> Vec<Do> {
                     path: a.photo(*i).unwrap().path.clone(),
                     edit: a.edit_of(*i),
                     stem: format!("p{i}"),
+                    folder: set.folder.clone(),
+                    taken: String::new(),
                 })
                 .collect();
             start(a);

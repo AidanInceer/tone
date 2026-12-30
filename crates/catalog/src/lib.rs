@@ -6,7 +6,7 @@ mod moves;
 mod projects;
 mod sidecar;
 pub use home::{Role, role};
-pub use links::{Link, SyncReport};
+pub use links::{Link, SyncReport, exported};
 pub use moves::{Goal, MoveReport};
 pub use projects::Project;
 
