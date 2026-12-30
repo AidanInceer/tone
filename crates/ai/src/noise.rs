@@ -336,6 +336,19 @@ pub fn rest() -> Option<Duration> {
     k.model = None;
     None
 }
+/// For tests of memory: if the model and a clean photo are in memory, and since when the model was not used.
+pub fn state() -> String {
+    let Ok(k) = KEPT.try_lock() else {
+        return "works".into();
+    };
+    k.as_ref().map_or("nothing".into(), |k| {
+        let (m, p) = (k.model.is_some(), k.photo.is_some());
+        format!(
+            "model {m}, photo {p}, used {:.0?} ago",
+            k.used.map(|u| u.elapsed())
+        )
+    })
+}
 /// Starts the model for this photo in the background, so that it is ready when the user lets go of the slider.
 pub fn warm(path: &Path) {
     static BUSY: AtomicBool = AtomicBool::new(false);

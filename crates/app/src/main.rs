@@ -54,7 +54,11 @@ fn main() -> eframe::Result {
     setup.device_descriptor = std::sync::Arc::new(|a| wgpu::DeviceDescriptor {
         label: Some("tone"),
         required_limits: a.limits(),
-        memory_hints: wgpu::MemoryHints::MemoryUsage,
+        // Small blocks: a photo gets memory of its own, which is free again as soon as the photo goes. In large
+        // blocks, the small pictures between the photos would hold on to it.
+        memory_hints: wgpu::MemoryHints::Manual {
+            suballocated_device_memory_block_size: (8 << 20)..(16 << 20),
+        },
         ..Default::default()
     });
     let options = eframe::NativeOptions {

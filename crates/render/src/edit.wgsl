@@ -65,7 +65,7 @@ fn healed(c: vec3f, u: vec2f, lod: f32, way: vec2f, part: vec2f, most: f32) -> v
   if (most <= 0.) { return c; } var sum = vec4f(0.);
   for (var k = 0u; k < u32(part.y); k++) {
     let p = u2(D_EDGE + (u32(part.x) + k) * 2u); let d = (u - p) * vec2f(U[D_SRC], 1.); let q = 1. / (dot(d, d) + 1e-6);
-    sum += vec4f(clamp(log((tex(p, 2.) + DARK) / (tex(p + way, 2.) + DARK)), vec3f(-2.3), vec3f(2.3)), 1.) * q;
+    sum += vec4f(clamp(log((tex(p, 2. - U[D_SKIP]) + DARK) / (tex(p + way, 2. - U[D_SKIP]) + DARK)), vec3f(-2.3), vec3f(2.3)), 1.) * q;
   }
   let fit = exp(sum.rgb / max(sum.w, 1e-9)); return mix(c, max((tex(u + way, lod) + DARK) * fit - DARK, vec3f(0.)), most);
 }
@@ -93,7 +93,7 @@ fn part_weight(o: u32, u: vec2f, shown: vec3f) -> f32 {
     case 4u: {
       let i = u32(U[o + 8u]); w = textureSampleLevel(brush, smp, u, i, 0.).r;
       // Close up, one mask pixel covers a few photo pixels. Neighbours of the same colour decide the value.
-      if (U[o + 9u] > 0. && U[D_LOD] < 1.) { var t = 1.; let c = shown; for (var k = 0; k < 12; k++) { let a = f32(k) * 2.39996; let d = sqrt((f32(k) + .5) / 12.) * 2.2 / 2048.; let q = u + vec2f(cos(a), sin(a)) * d; let e = encode(base(src(q, 0.))) - c; let v = exp(-dot(e, e) * 90.); w += v * textureSampleLevel(brush, smp, q, i, 0.).r; t += v; } w /= t; }
+      if (U[o + 9u] > 0. && U[D_LOD] + U[D_SKIP] < 1.) { var t = 1.; let c = shown; for (var k = 0; k < 12; k++) { let a = f32(k) * 2.39996; let d = sqrt((f32(k) + .5) / 12.) * 2.2 / 2048.; let q = u + vec2f(cos(a), sin(a)) * d; let e = encode(base(src(q, 0.))) - c; let v = exp(-dot(e, e) * 90.); w += v * textureSampleLevel(brush, smp, q, i, 0.).r; t += v; } w /= t; }
     }
     case 5u: { w = 1. - smoothstep(1. - f, 1., abs(t)); }
     case 6u: { let q = abs(own); w = 1. - smoothstep(1. - f, 1., max(q.x, q.y)); }
@@ -125,9 +125,9 @@ fn mask_weight(o: u32, u: vec2f, shown: vec3f) -> f32 {
   g[13] = max(g[13], 0.); g[14] = clamp(g[14], 0., 1.); g[15] = max(g[15], 0.);
 
   // Noise reduction, on linear light.
-  if (g[14] > 0. && U[D_LOD] < 2.) { let n = denoise(u, 3.5 * one, .02 + g[14] * .10 * (1.3 - U[P_nrd])); s *= mix(1., (lum(n) + 1e-4) / (lum(s) + 1e-4), min(g[14] * 1.4, 1.) * (1. - .4 * U[P_nrc])); }
+  if (g[14] > 0. && U[D_LOD] + U[D_SKIP] < 2.) { let n = denoise(u, 3.5 * one, .02 + g[14] * .10 * (1.3 - U[P_nrd])); s *= mix(1., (lum(n) + 1e-4) / (lum(s) + 1e-4), min(g[14] * 1.4, 1.) * (1. - .4 * U[P_nrc])); }
   // RAW files start with some colour noise reduction and sharpening, as the camera gives its own JPEGs.
-  let cn = max(U[P_cn], .55 * U[D_HASBASE]); let sharp = (g[13] + .30 * U[D_HASBASE]) * exp2(-1.5 * U[D_LOD]);
+  let cn = max(U[P_cn], .55 * U[D_HASBASE]); let sharp = (g[13] + .30 * U[D_HASBASE]) * exp2(-1.5 * (U[D_LOD] + U[D_SKIP]));
   if (cn > 0.) { let n = blur(u, (3. + 9. * U[P_cns]) * one); let q = n * (lum(s) + 1e-4) / (lum(n) + 1e-4); s = mix(s, q, cn * (1. - .4 * U[P_cnd])); }
   // Detail as brightness ratios, so it does not depend on exposure.
   var gain = 1.; let inv = 1. / (y0 + .06);

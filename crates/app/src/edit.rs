@@ -59,7 +59,7 @@ impl App {
     /// The same for a chosen set of removals. The second value is false while the fill is not ready.
     fn best_with(&self, id: i64, fill: Option<u64>) -> Option<(Arc<GpuImage>, bool)> {
         let find = |f: Option<u64>| {
-            [Level::Full, Level::Half, Level::Small]
+            [Level::Full, Level::Half, Level::Fit, Level::Small]
                 .iter()
                 .find_map(|l| {
                     let mut all = self.images.iter().rev();
@@ -81,8 +81,11 @@ impl App {
         let Some(id) = self.cur else { return };
         for i in [Some(id), self.ui.reference].into_iter().flatten() {
             let base = self.plain_base(i);
-            if !self.sharp(i) {
-                self.ask_photo(i, Level::Half, &base);
+            let level = self.level_for(i);
+            // It can be on its way already as a neighbour. Then a second load would only make both slower.
+            let comes = self.asked.contains(&(i, Level::Fit, base.signature()));
+            if !self.sharp(i) && !comes {
+                self.ask_photo(i, level, &base);
             }
             // The camera's own preview has other tones. Show it only if the real picture takes long.
             if self.best(i).is_none() && self.opened.elapsed().as_millis() > 700 {
@@ -92,7 +95,11 @@ impl App {
         // Load the neighbours too, first in the direction that the user goes. While the user steps
         // quickly, the next photo loads at the same time as this one.
         let ready = self.sharp(id);
-        let busy = self.asked.iter().filter(|x| x.1 == Level::Half).count();
+        let busy = self
+            .asked
+            .iter()
+            .filter(|x| matches!(x.1, Level::Half | Level::Fit))
+            .count();
         if if ready {
             busy == 0
         } else {
@@ -113,7 +120,7 @@ impl App {
                         continue;
                     }
                     let base = self.plain_base(n);
-                    self.ask_photo(n, Level::Half, &base);
+                    self.ask_photo(n, Level::Fit, &base);
                     break;
                 }
             }
@@ -256,9 +263,27 @@ impl App {
         }
         let fill = base.signature();
         // A slider that still moves would start a new run at each step.
-        let moving = base.noise > 0.0 && ui.input(|i| i.pointer.any_down());
+        let mut moving = base.noise > 0.0 && ui.input(|i| i.pointer.any_down());
+        // The model works for seconds. Do not start it for a photo that the user only passes by.
+        let stay = std::time::Duration::from_millis(500);
+        if base.noise > 0.0 && self.opened.elapsed() < stay {
+            moving = true;
+            ui.ctx()
+                .request_repaint_after(stay - self.opened.elapsed().min(stay));
+        }
         if self.best(id).is_some() && !moving {
-            self.ask_photo(id, Level::Half, &base);
+            // While the user goes on quickly, the small copy is enough for a first look.
+            let level = self.level_for(id);
+            let small = |x: &(i64, Level, Arc<GpuImage>, u64)| {
+                x.0 == id && x.1 == Level::Fit && x.3 == fill
+            };
+            let wait = std::time::Duration::from_millis(120);
+            let since = self.opened.elapsed();
+            if level == Level::Half && since < wait && self.images.iter().any(small) {
+                ui.ctx().request_repaint_after(wait - since);
+            } else {
+                self.ask_photo(id, level, &base);
+            }
         }
         let Some((img, ready)) = self.best_with(id, Some(fill)) else {
             let m = self.failed.get(&id).cloned().unwrap_or_else(|| {
@@ -288,6 +313,7 @@ impl App {
             16.0
         };
         let room = (r.size() - Vec2::splat(pad * 2.0)).max(Vec2::splat(40.0));
+        self.ui.stage = room * ppp;
         let fit = (room / size).min_elem();
         let k = match self.ui.zoom {
             Zoom::Fit => fit,

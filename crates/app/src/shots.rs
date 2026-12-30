@@ -2046,6 +2046,50 @@ fn lap(a: &mut App, what: &str) {
 fn hold(a: &mut App, what: &str) {
     let f = std::env::var_os("PHOTO_SHOTS").unwrap();
     let _ = std::fs::write(PathBuf::from(f).join("phase.txt"), what);
+    let mut t = format!("  {what}: images");
+    for l in [Level::Full, Level::Half, Level::Fit, Level::Small] {
+        t += &format!(" {l:?} {}", a.images.iter().filter(|x| x.1 == l).count());
+    }
+    t += &format!(", thumbs {}, histories {}", a.thumbs.len(), a.hist.len());
+    t += &format!(", noise: {}", photo_ai::state());
+    if let Some(r) = a.r.device.generate_allocator_report() {
+        let mb = |b: u64| b / 1_000_000;
+        t += &format!(
+            ", used {} of {} MB:",
+            mb(r.total_allocated_bytes),
+            mb(r.total_reserved_bytes)
+        );
+        let mut by: std::collections::BTreeMap<&str, (u64, usize)> = Default::default();
+        for x in &r.allocations {
+            let e = by.entry(&x.name).or_default();
+            *e = (e.0 + x.size, e.1 + 1);
+        }
+        let mut by: Vec<_> = by.into_iter().collect();
+        by.sort_by_key(|x| std::cmp::Reverse(x.1.0));
+        let gui: u64 = r
+            .allocations
+            .iter()
+            .filter(|x| x.name.starts_with("egui"))
+            .map(|x| x.size)
+            .sum();
+        let mut each: Vec<u64> = r
+            .allocations
+            .iter()
+            .filter(|x| x.name.starts_with("egui"))
+            .map(|x| x.size / 1000)
+            .collect();
+        each.sort_unstable();
+        t += &format!(
+            " [all egui {} MB, {} of them, middle {} kB]",
+            mb(gui),
+            each.len(),
+            each.get(each.len() / 2).unwrap_or(&0)
+        );
+        for (n, (b, k)) in by.into_iter().filter(|x| !x.0.starts_with("egui")).take(6) {
+            t += &format!(" [{n} {k}x {} MB]", mb(b));
+        }
+    }
+    log(a, t);
     std::thread::sleep(std::time::Duration::from_millis(2600));
     a.shots.mark = Some(Instant::now());
     a.shots.times.clear();
@@ -2068,6 +2112,11 @@ fn frames(a: &mut App, what: &str) {
 /// Many photos one after the other, and edits on many photos (PHOTO_BENCH3).
 fn bench_many() -> Vec<Do> {
     use Do::*;
+    fn large(a: &mut App) {
+        if std::env::var_os("PHOTO_MAX").is_some() {
+            a.ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
+    }
     fn go(a: &mut App, d: isize) {
         a.shots.mark = Some(Instant::now());
         a.step(d);
@@ -2083,6 +2132,8 @@ fn bench_many() -> Vec<Do> {
         a.open(id.unwrap());
     }
     let mut v = vec![
+        Call("large", large),
+        Wait(20),
         Settle,
         Call("start", |a| {
             hold(a, "library");
@@ -2593,6 +2644,13 @@ fn stress() -> Vec<Do> {
 }
 /// Adds the scripted input to this frame.
 pub fn input(a: &mut App, raw: &mut RawInput) {
+    // The real mouse must not take part in a measurement.
+    raw.events.retain(|e| {
+        !matches!(
+            e,
+            Event::PointerMoved(_) | Event::PointerButton { .. } | Event::MouseWheel { .. }
+        )
+    });
     let now = a.shots.at;
     if let Some(Do::Slide(label, to)) = a.shots.steps.as_ref().and_then(|s| s.get(now)) {
         let (label, to) = (*label, *to);

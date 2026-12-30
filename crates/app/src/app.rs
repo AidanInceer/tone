@@ -155,6 +155,8 @@ pub struct Ui2 {
     /** Where the user drags the source of a removed object. */
     pub heal_ghost: Option<[f32; 2]>,
     /** Lines around strokes that are ready to draw. */
+    /** The room for the photo on screen, in pixels. */
+    pub stage: Vec2,
     pub outlines: std::cell::RefCell<HashMap<u64, std::rc::Rc<Vec<Vec<[f32; 2]>>>>>,
     pub show_mask: bool,
     pub brush: f32,
@@ -363,6 +365,8 @@ pub fn plural(n: usize) -> String {
     format!("{n} photo{}", if n == 1 { "" } else { "s" })
 }
 
+/// How many photos stay ready to show at once in Edit. Each takes about 20 MB of graphics memory.
+const SMALL_COPIES: usize = 6;
 /// The last problem that the graphics card reported.
 static GRAPHICS_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
@@ -514,6 +518,7 @@ impl App {
                 heal_pick: crate::heal::HealPick::None,
                 heal_stroke: None,
                 heal_ghost: None,
+                stage: vec2(1100.0, 900.0),
                 outlines: Default::default(),
                 show_mask: true,
                 brush: 8.0,
@@ -1059,7 +1064,7 @@ impl App {
         // Keep the open photo ready, so that going back shows it at once.
         let now = self.cur;
         self.images
-            .retain(|x| Some(x.0) == now && x.1 == Level::Half);
+            .retain(|x| Some(x.0) == now && matches!(x.1, Level::Half | Level::Fit));
         self.panes = Default::default();
         self.r.device.poll(photo_render::wgpu::PollType::Poll).ok();
     }
@@ -1318,20 +1323,24 @@ impl App {
                                     self.images.remove(k);
                                 }
                                 let keep = [self.cur, self.ui.reference];
-                                // Memory limit: one full-size photo, and four half-size ones.
-                                // The open photo and its neighbours. In the library, only the selected one.
-                                let half = if self.mode == Mode::Edit { 3 } else { 1 };
+                                // Memory limit: one full-size photo, a half-size one only for a photo that is
+                                // open, and small copies of the last few photos and the neighbours.
+                                let edit = self.mode == Mode::Edit;
                                 // Copies of the open photo with other edits must not push out its neighbours,
                                 // or these would load again and again.
-                                let same = |i: Option<i64>| {
+                                let same = |i: Option<i64>, l: Level| {
                                     let n = self.images.iter();
-                                    n.filter(|x| x.1 == Level::Half && Some(x.0) == i).count()
+                                    n.filter(|x| x.1 == l && Some(x.0) == i).count()
                                 };
-                                let more = same(self.cur).saturating_sub(1);
-                                let half = half + more;
-                                for (l, max) in
-                                    [(Level::Full, 1), (Level::Half, half), (Level::Small, 6)]
-                                {
+                                let half = keep.iter().map(|k| same(*k, Level::Half)).sum();
+                                let fit = if edit { SMALL_COPIES } else { 1 };
+                                let fit = fit + same(self.cur, Level::Fit).saturating_sub(1);
+                                for (l, max) in [
+                                    (Level::Full, 1),
+                                    (Level::Half, half),
+                                    (Level::Fit, fit),
+                                    (Level::Small, 6),
+                                ] {
                                     while self.images.iter().filter(|x| x.1 == l).count() > max {
                                         let k = self
                                             .images
@@ -1339,7 +1348,16 @@ impl App {
                                             .position(|x| x.1 == l && !keep.contains(&Some(x.0)))
                                             .or_else(|| self.images.iter().position(|x| x.1 == l))
                                             .unwrap();
-                                        self.images.remove(k);
+                                        let x = self.images.remove(k);
+                                        // The user went on. The small copy stays, for when they come back.
+                                        if l == Level::Half
+                                            && !self.images.iter().any(|y| {
+                                                y.0 == x.0 && y.1 == Level::Fit && y.3 == x.3
+                                            })
+                                        {
+                                            let s = Arc::new(self.r.smaller(&x.2));
+                                            self.images.push((x.0, Level::Fit, s, x.3));
+                                        }
                                     }
                                 }
                             }
@@ -1579,6 +1597,23 @@ impl App {
             }
         }
     }
+    /// Every change is in the library file already, so edits that nobody looks at can leave the memory.
+    fn forget_histories(&mut self) {
+        const MOST: usize = 300;
+        if self.hist.len() <= MOST {
+            return;
+        }
+        let near = |t: &Thumb| t.used + 200 >= self.frame;
+        let seen: HashSet<i64> = self
+            .thumbs
+            .iter()
+            .filter(|t| near(t.1))
+            .map(|t| *t.0)
+            .collect();
+        let open = [self.cur, self.ui.reference];
+        self.hist
+            .retain(|i, _| seen.contains(i) || open.contains(&Some(*i)));
+    }
     /// Loads the photo that is selected in the library, so that Edit opens with the final picture.
     fn load_ahead(&mut self) {
         if self.mode != Mode::Library {
@@ -1599,7 +1634,31 @@ impl App {
             self.ctx.request_repaint_after(wait - since);
         } else if self.asked.is_empty() && self.work.long_job.is_none() {
             let base = self.plain_base(id);
-            self.ask_photo(id, Level::Half, &base);
+            let level = self.level_for(id);
+            self.ask_photo(id, level, &base);
+        }
+    }
+    /// The size that a photo needs now, for how it is on screen and for its edits.
+    pub fn level_for(&mut self, id: i64) -> Level {
+        let Some((w, h)) = self.photo(id).map(|p| (p.width as f32, p.height as f32)) else {
+            return Level::Half;
+        };
+        if self.mode == Mode::Edit && self.ui.zoom != Zoom::Fit || w * h == 0.0 {
+            return Level::Half;
+        }
+        let e = match self.cur {
+            Some(c) if c == id => self.edit(),
+            _ => self.edit_of(id),
+        };
+        let e = e.effective();
+        let crop = photo_core::geometry::fit_crop(&e, w / h);
+        let (w, h) = if e.turns % 2 == 1 { (h, w) } else { (w, h) };
+        let room = self.ui.stage;
+        let scale = (room.x / (w * crop.w)).min(room.y / (h * crop.h));
+        if photo_render::small_is_enough(&e, scale) {
+            Level::Fit
+        } else {
+            Level::Half
         }
     }
     /// What a photo needs before Edit can show it. AI noise reduction comes after that, because it is slow.
@@ -1613,17 +1672,18 @@ impl App {
         let fill = base.signature();
         if self.failed.contains_key(&id)
             || self.asked.contains(&(id, level, fill))
-            || self
-                .images
-                .iter()
-                .any(|x| x.0 == id && x.1 == level && x.3 == fill)
+            || self.images.iter().any(|x| {
+                // A half-size copy also serves where the small one is enough.
+                let same = x.1 == level || level == Level::Fit && x.1 == Level::Half;
+                x.0 == id && same && x.3 == fill
+            })
         {
             return;
         }
         if let Some(p) = self.photo(id) {
             let (path, long) = (p.path.clone(), p.width.max(p.height));
             // Photos that the user has already left do not need to load any more.
-            if level == Level::Half {
+            if matches!(level, Level::Half | Level::Fit) {
                 let want = [self.cur, self.ui.reference, Some(id)];
                 for old in self.work.drop_photos(|i| !want.contains(&Some(i))) {
                     self.asked.remove(&old);
@@ -1941,6 +2001,7 @@ impl eframe::App for App {
         self.toast(&ctx);
         // Forget work and textures that are off screen.
         if self.frame % 30 == 0 {
+            self.forget_histories();
             for id in self.work.trim_thumbs(200) {
                 if let Some(t) = self.thumbs.get_mut(&id) {
                     t.asked = None;

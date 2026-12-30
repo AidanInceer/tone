@@ -18,9 +18,12 @@ use std::{
     thread,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Level {
+    /// The preview from the library.
     Small,
+    /// A quarter of the pixels of `Half`: enough while the whole photo is on screen.
+    Fit,
     Half,
     Full,
 }
@@ -171,7 +174,9 @@ pub struct Workers {
     writing: Arc<AtomicBool>,
     pub long_job: Option<(&'static str, usize, usize)>,
 }
-pub const THUMB: u32 = 400;
+/// Graphics cards keep pictures in blocks of 128 x 128 pixels. At this size, a photo of 3 by 2 fills them without
+/// waste, and takes half the memory of one at 400.
+pub const THUMB: u32 = 384;
 
 impl Workers {
     pub fn new(ctx: Context, r: Arc<Renderer>, db: PathBuf, edits: PathBuf) -> Self {
@@ -212,18 +217,22 @@ impl Workers {
                                 long,
                                 fill,
                                 base,
-                            } => Msg::Photo {
-                                id,
-                                level,
-                                fill,
-                                image: photo(&r, cat.as_ref().ok(), id, &path, level, long, &base)
-                                    .map(|(i, failed)| {
-                                        if let Some(e) = failed {
-                                            let _ = tx.send(Msg::Note(format!("{e:#}")));
-                                        }
-                                        i
-                                    }),
-                            },
+                            } => {
+                                let c = cat.as_ref().ok();
+                                let image = photo(&r, c, id, &path, level, long, &base);
+                                let image = image.map(|(i, failed)| {
+                                    if let Some(e) = failed {
+                                        let _ = tx.send(Msg::Note(format!("{e:#}")));
+                                    }
+                                    i
+                                });
+                                Msg::Photo {
+                                    id,
+                                    level,
+                                    fill,
+                                    image,
+                                }
+                            }
                             Job::Fringe { id, path, edit } => Msg::Fringe {
                                 id,
                                 found: photo_decode::load(&path, Quality::Half).map(|i| {
@@ -557,9 +566,12 @@ fn photo(
             photo_fill::remove_all(&mut img, &path.join("small"), &base.gone, None)?;
             (img, None)
         }
-        Level::Half => base.load(path, Quality::Half)?,
+        Level::Half | Level::Fit => base.load(path, Quality::Half)?,
         Level::Full => base.load(path, Quality::Full)?,
     };
+    if level == Level::Fit {
+        return Ok((Arc::new(r.upload_small(&img, long)), failed));
+    }
     Ok((Arc::new(r.upload(&img, long)), failed))
 }
 /// The stored camera preview with the edits applied. It needs no RAW decoding, so bulk edits show at once.

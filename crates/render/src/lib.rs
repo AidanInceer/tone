@@ -47,6 +47,7 @@ const LAYOUT: &[(&str, usize)] = &[
     ("OVERLAY", 27),
     ("LENSON", 28),
     ("FRINGE", 29),
+    ("SKIP", 30),
     ("BASE", HEAD),
     ("CURVE", HEAD + 256),
     ("SPOT", HEAD + 1024),
@@ -74,6 +75,61 @@ const BRUSH: u32 = 2048;
 /// Cameras add some colour to their own JPEGs. This brings RAW files close to them.
 const RAW_SATURATION: f32 = 0.08;
 
+/// Half the width and height. It gives the same pixels as the first smaller copy that the GPU makes.
+fn halved(img: &LinearImage) -> LinearImage {
+    let (w, h) = ((img.width / 2).max(1), (img.height / 2).max(1));
+    // For each new pixel: the two old ones that it lies between, and the share of the second.
+    let steps = |new: usize, old: usize| -> Vec<(usize, usize, f32)> {
+        (0..new)
+            .map(|i| {
+                let x = (i as f32 + 0.5) * old as f32 / new as f32 - 0.5;
+                let a = x.max(0.0) as usize;
+                (a, (a + 1).min(old - 1), x - a as f32)
+            })
+            .collect()
+    };
+    let (xs, ys) = (steps(w, img.width), steps(h, img.height));
+    let mut pixels = vec![[half::f16::ZERO; 4]; w * h];
+    pixels.par_chunks_mut(w).zip(&ys).for_each(|(row, y)| {
+        let line = |y: usize| &img.pixels[y * img.width..][..img.width];
+        let (a, b) = (line(y.0), line(y.1));
+        for (p, x) in row.iter_mut().zip(&xs) {
+            for k in 0..4 {
+                let mix = |r: &[[half::f16; 4]]| {
+                    let (l, m) = (r[x.0][k].to_f32(), r[x.1][k].to_f32());
+                    l + (m - l) * x.2
+                };
+                let (t, u) = (mix(a), mix(b));
+                p[k] = half::f16::from_f32(t + (u - t) * y.2);
+            }
+        }
+    });
+    LinearImage {
+        width: w,
+        height: h,
+        pixels,
+        base_curve: img.base_curve.clone(),
+    }
+}
+/// True if `upload_small` is enough for these edits. `scale` is the size on screen of one pixel of the
+/// original file, in pixels.
+pub fn small_is_enough(e: &EditState, scale: f32) -> bool {
+    let e = e.effective();
+    // Which of the smaller copies the screen shows. The first of them is the largest one of the small upload.
+    let level = (0.5 / scale.max(1e-6) * 100.0 / e.get(Param::Scale)).log2();
+    let noise = |v: f32| v != 0.0 && level < 2.0;
+    let fine = |m: &photo_core::params::Mask| {
+        let brush = |p: &photo_core::params::MaskPart| {
+            matches!(p.shape, MaskShape::Brush { .. }) && p.edges > 0.0
+        };
+        m.parts.iter().any(brush)
+            || LOCAL
+                .iter()
+                .zip(m.adjust)
+                .any(|(p, v)| *p == Param::Noise && noise(v))
+    };
+    level >= 1.0 && !noise(e.get(Param::Noise)) && !e.masks.iter().any(fine)
+}
 /// Points just outside a healed stroke, evenly around it. `aspect` is width by height.
 fn edge_points(all: &[&Spot], aspect: f32) -> Vec<[f32; 2]> {
     let mut v = vec![];
@@ -119,8 +175,11 @@ pub struct GpuImage {
     texture: Texture,
     brush: std::sync::Mutex<BrushStore>,
     base: Option<Vec<f32>>,
+    /** The size that this photo has at half size. */
     pub width: u32,
     pub height: u32,
+    /** How often the texture is halved again: 1 for a copy that is only as large as the screen needs. */
+    skip: u32,
     /** Long edge of the original file. */
     pub full_long: u32,
 }
@@ -129,7 +188,7 @@ impl GpuImage {
         self.width as f32 / self.height as f32
     }
     pub fn bytes(&self) -> u64 {
-        self.width as u64 * self.height as u64 * 8 * 4 / 3
+        (self.width as u64 * self.height as u64 * 8 * 4 / 3) >> (2 * self.skip)
     }
 }
 impl Drop for GpuImage {
@@ -316,6 +375,66 @@ impl Renderer {
 
     /// Copies a photo to the GPU. The caller can drop the CPU copy straight after.
     pub fn upload(&self, img: &LinearImage, full_long: u32) -> GpuImage {
+        let size = (img.width as u32, img.height as u32);
+        self.upload_as(img, full_long, size, 0)
+    }
+    /// The same with a quarter of the pixels. While `small_is_enough` is true, the result looks the same.
+    pub fn upload_small(&self, img: &LinearImage, full_long: u32) -> GpuImage {
+        let size = (img.width as u32, img.height as u32);
+        self.upload_as(&halved(img), full_long, size, 1)
+    }
+    /// The small copy of a photo that is on the GPU already, from its smaller levels. It takes no time.
+    pub fn smaller(&self, img: &GpuImage) -> GpuImage {
+        let size = Extent3d {
+            width: (img.texture.width() / 2).max(1),
+            height: (img.texture.height() / 2).max(1),
+            depth_or_array_layers: 1,
+        };
+        let levels = (img.texture.mip_level_count() - 1).max(1);
+        let texture = self.device.create_texture(&TextureDescriptor {
+            label: Some("photo"),
+            size,
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format: img.texture.format(),
+            usage: img.texture.usage(),
+            view_formats: &[],
+        });
+        let mut enc = self.device.create_command_encoder(&Default::default());
+        for l in 0..levels.min(img.texture.mip_level_count() - 1) {
+            let at = |texture, mip_level| TexelCopyTextureInfo {
+                texture,
+                mip_level,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            };
+            let part = size.mip_level_size(l, TextureDimension::D2);
+            enc.copy_texture_to_texture(at(&img.texture, l + 1), at(&texture, l), part);
+        }
+        self.queue.submit([enc.finish()]);
+        GpuImage {
+            view: texture.create_view(&Default::default()),
+            texture,
+            brush: std::sync::Mutex::new(BrushStore {
+                layers: vec![],
+                texture: self.brush_texture(0),
+                guide: None,
+            }),
+            base: img.base.clone(),
+            width: img.width,
+            height: img.height,
+            skip: img.skip + 1,
+            full_long: img.full_long,
+        }
+    }
+    fn upload_as(
+        &self,
+        img: &LinearImage,
+        full_long: u32,
+        whole: (u32, u32),
+        skip: u32,
+    ) -> GpuImage {
         let (width, height) = (img.width as u32, img.height as u32);
         let size = Extent3d {
             width,
@@ -332,6 +451,7 @@ impl Renderer {
             format: TextureFormat::Rgba16Float,
             usage: TextureUsages::TEXTURE_BINDING
                 | TextureUsages::COPY_DST
+                | TextureUsages::COPY_SRC
                 | TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
         });
@@ -390,22 +510,25 @@ impl Renderer {
             texture,
             brush: std::sync::Mutex::new(BrushStore {
                 layers: vec![],
-                texture: self.brush_texture(1),
+                texture: self.brush_texture(0),
                 guide: None,
             }),
             base: img.base_curve.clone(),
-            width,
-            height,
+            width: whole.0,
+            height: whole.1,
+            skip,
             full_long,
         }
     }
+    /// The painted masks. Most photos have none, and then one pixel stands in for them.
     fn brush_texture(&self, layers: u32) -> Texture {
+        let edge = if layers == 0 { 1 } else { BRUSH };
         self.device.create_texture(&TextureDescriptor {
             label: Some("brush"),
             size: Extent3d {
-                width: BRUSH,
-                height: BRUSH,
-                depth_or_array_layers: layers,
+                width: edge,
+                height: edge,
+                depth_or_array_layers: layers.max(1),
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -628,7 +751,7 @@ impl Renderer {
             src,
             frame * r.w / r.h,
             img.full_long as f32,
-            (drawn / size.0 as f32).log2().max(0.0),
+            ((drawn / size.0 as f32).log2() - img.skip as f32).max(0.0),
             f32::from(e.flip_x),
             f32::from(e.flip_y),
             e.turns as f32,
@@ -651,6 +774,7 @@ impl Renderer {
             v.overlay as f32,
             f32::from(e.lens_profile && e.lens.is_some()),
             f32::from(lens.red != LensMap::NONE.red || lens.blue != LensMap::NONE.blue),
+            img.skip as f32,
         ];
         d[n..n + head.len()].copy_from_slice(&head);
         let at = |name: &str| n + LAYOUT.iter().find(|l| l.0 == name).unwrap().1;
@@ -811,7 +935,12 @@ impl Renderer {
         if let Some(m) = made.filter(|m| !m.is_empty()) {
             g.guide = Some(m);
         }
-        if list.len() as u32 > g.texture.depth_or_array_layers() {
+        let room = if g.texture.width() == BRUSH {
+            g.texture.depth_or_array_layers()
+        } else {
+            0
+        };
+        if list.len() as u32 > room {
             g.texture = self.brush_texture(list.len() as u32);
             g.layers.clear();
         }
