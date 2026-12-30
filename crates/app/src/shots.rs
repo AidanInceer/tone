@@ -1414,6 +1414,8 @@ fn home() -> Vec<Do> {
                 .join("people");
             a.cat.set_folder_mark(&f, "person", 7).unwrap();
             a.source = Source::Project("26-10 - Japan and Korea".into());
+            let d = a.home().unwrap().join("26-08-29 - Aldgate");
+            a.unfolded.insert(d.join("edits"));
             a.reload().unwrap();
         }),
         Wait(10),
@@ -1434,6 +1436,9 @@ fn home() -> Vec<Do> {
         Call("ask project", |a| {
             a.dialog = None;
             a.ask_new_project();
+            if let Some(Dialog::Project { new, .. }) = &mut a.dialog {
+                new.name = "24-10 Jordan".into();
+            }
         }),
         Wait(40),
         Shot("t-new-project"),

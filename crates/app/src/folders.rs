@@ -16,6 +16,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Height of a folder row.
+const HIGH: f32 = 36.0;
+/// From the edge of a row to the middle of the pictures in it.
+const MIDDLE: f32 = 35.0;
+/// How much further in a subfolder stands.
+const STEP: f32 = 18.0;
+
 /// One folder in a linked project.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Node {
@@ -163,8 +170,6 @@ impl App {
         let trip = &e.look.name;
         // Depth of a closed folder. Everything deeper stays hidden.
         let mut shut = usize::MAX;
-        // The row just above, if it is the folder where the project starts.
-        let mut start: Option<(Rect, usize)> = None;
         for n in &e.tree {
             if n.depth > shut {
                 continue;
@@ -184,19 +189,6 @@ impl App {
                 Kind::End => resp.hint("The end: finished photos"),
                 Kind::Other => resp,
             };
-            // A small arrow leads from the photos of the camera to the finished ones.
-            if let (Kind::End, Some((a, depth))) = (n.role, start)
-                && depth == n.depth
-            {
-                let x = r.left() + 39.0 + depth as f32 * 14.0;
-                let (top, end) = (a.bottom() - 3.5, r.top() + 3.5);
-                let ink = Stroke::new(1.4, pal(ui).dim);
-                ui.painter().vline(x, top..=end, ink);
-                let tip = [vec2(-2.6, -2.6), Vec2::ZERO, vec2(2.6, -2.6)];
-                let tip = tip.map(|v| pos2(x, end) + v).to_vec();
-                ui.painter().add(Shape::line(tip, ink));
-            }
-            start = (n.role == Kind::Start).then_some((r, n.depth));
             if n.parent && self.arrow(ui, r, n.depth, open, &n.name) {
                 *act = Some(FolderAct::Fold(n.path.clone()));
             } else if resp.clicked() {
@@ -301,7 +293,7 @@ impl App {
         on: bool,
     ) -> (Rect, Response) {
         let p = pal(ui);
-        let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), 27.0), Sense::click());
+        let (r, s) = ui.allocate_exact_size(vec2(ui.available_width(), HIGH), Sense::click());
         s.widget_info(|| WidgetInfo::selected(Role::Button, true, on, name));
         let fill = if on {
             ui.visuals().widgets.active.weak_bg_fill
@@ -309,29 +301,28 @@ impl App {
             ui.style().interact(&s).weak_bg_fill
         };
         ui.painter().rect_filled(r, ROUND, fill);
-        let x = r.left() + 32.0 + depth as f32 * 14.0;
+        // The icons stand below the middle of the project's picture, and the names below its name.
+        let x = r.left() + MIDDLE + depth as f32 * STEP;
         let y = r.center().y;
         let mut end = r.right() - 8.0;
         if let Some((n, _)) = &folder {
-            let f = FontId::proportional(12.0);
+            let f = FontId::proportional(12.5);
             let at = pos2(end, y);
             let c = ui.painter().text(at, Align2::RIGHT_CENTER, n, f, p.dim);
             end = c.left() - 8.0;
         }
-        let mut left = x;
+        let left = x + 27.0;
         if let Some((_, mark)) = &folder {
-            let c = pos2(x + 7.0, y);
-            let has = mark.as_ref().is_some_and(|(m, colour)| {
-                let r = Rect::from_center_size(c, Vec2::splat(17.0));
-                crate::marks::mark(ui, r, m, *colour)
-            });
+            let r = Rect::from_center_size(pos2(x, y), Vec2::splat(28.0));
+            let has = mark
+                .as_ref()
+                .is_some_and(|(m, colour)| crate::marks::mark(ui, r, m, *colour));
             if !has {
-                let q = Rect::from_center_size(c, Vec2::splat(14.0));
-                icon(ui.painter(), q, Icon::Folder, p.dim);
+                ui.painter().rect_filled(r, r.width() * 0.22, p.track);
+                icon(ui.painter(), r.shrink(5.0), Icon::Folder, p.ink);
             }
-            left += 20.0;
         }
-        let f = FontId::proportional(12.5);
+        let f = FontId::proportional(13.5);
         let g = ui.painter().layout_no_wrap(name.into(), f.clone(), p.ink);
         line(ui, pos2(left, y), name, f, p.ink, end - left);
         let s = if g.size().x > end - left {
@@ -344,8 +335,8 @@ impl App {
     /// The small arrow in front of a row that has more rows below it.
     fn arrow(&self, ui: &Ui, r: Rect, depth: usize, open: bool, name: &str) -> bool {
         let p = pal(ui);
-        let c = pos2(r.left() + 21.0 + depth as f32 * 14.0, r.center().y);
-        let b = Rect::from_center_size(c, vec2(20.0, 24.0));
+        let c = pos2(r.left() + 9.0 + depth as f32 * STEP, r.center().y);
+        let b = Rect::from_center_size(c, vec2(18.0, HIGH));
         let s = ui.interact(
             b,
             ui.scope_id().with(("arrow", r.top() as i32)),
@@ -535,13 +526,8 @@ impl App {
         ui.add_space(12.0);
         ui.label(RichText::new("Icon").font(bold(12.5)));
         ui.add_space(4.0);
-        let usual = crate::marks::usual(text);
-        let i = match usual {
-            Some(("camera", _)) => Icon::Camera,
-            Some(_) => Icon::Sliders,
-            None => Icon::Folder,
-        };
-        crate::marks::picker(ui, &mut mark.0, &mut mark.1, (i, "The usual icon"));
+        let (m, c) = crate::marks::usual(text).unwrap_or(("", 0));
+        crate::marks::picker(ui, &mut mark.0, &mut mark.1, (m, c, "The usual icon"));
         let good = !text.trim().is_empty();
         let (ok, no) = foot(ui, ok, good);
         if !((ok || enter) && good) {

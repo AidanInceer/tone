@@ -25,6 +25,8 @@ pub struct Entry {
     pub cover: Vec<i64>,
     pub first: String,
     pub last: String,
+    /** The icon that shows: the user's choice, or the flag of a country in the name. */
+    pub mark: String,
     pub link: Option<PathBuf>,
     /** The folders on disk, for a linked project. */
     pub tree: Vec<crate::folders::Node>,
@@ -170,7 +172,13 @@ impl App {
                     .map(|i| &self.photos[*i].taken)
                     .filter(|t| !t.is_empty())
             };
+            let mark = if look.mark.is_empty() {
+                crate::marks::country(name).unwrap_or_default()
+            } else {
+                look.mark.clone()
+            };
             let e = Entry {
+                mark,
                 look,
                 count: ids.len(),
                 cover: cover.into_iter().map(|i| self.photos[i].id).collect(),
@@ -397,7 +405,7 @@ impl App {
             };
             ui.painter().rect_filled(r, ROUND, fill);
             let c = Rect::from_min_size(r.min + vec2(18.0, 5.0), Vec2::splat(34.0));
-            if ui.is_rect_visible(r) && !mark(ui, c.shrink(1.0), &e.look.mark, e.look.colour) {
+            if ui.is_rect_visible(r) && !mark(ui, c.shrink(1.0), &e.mark, e.look.colour) {
                 self.picture(ui.painter(), c, e.cover.first().copied(), 6.0.into());
             }
             let more =
@@ -507,7 +515,7 @@ impl App {
             let dates = e.tree.is_empty() || self.dates_open(name);
             if days.len() > 1 && !shut && dates {
                 // In a narrow panel, "6 December 2021" becomes "6 Dec 2021", for all days alike.
-                let room = size.x - 52.0 - 8.0 - 8.0;
+                let room = size.x - 62.0 - 8.0 - 8.0;
                 let wide = |t: String| {
                     let g = ui.painter().layout_no_wrap(t, f(12.5), p.ink);
                     g.size().x
@@ -677,7 +685,7 @@ impl App {
                 }
                 let m =
                     Rect::from_min_size(pos2(r.left() + 1.0, c.bottom() + 12.0), Vec2::splat(28.0));
-                let has = mark(ui, m, &e.look.mark, e.look.colour);
+                let has = mark(ui, m, &e.mark, e.look.colour);
                 let x = if has {
                     m.right() + 10.0
                 } else {

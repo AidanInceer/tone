@@ -2,7 +2,7 @@
 use crate::{
     app::*,
     marks,
-    theme::{Icon, bold, pal},
+    theme::{bold, pal},
     widgets::*,
     work::ExportItem,
 };
@@ -11,6 +11,9 @@ use photo_catalog::Project;
 use photo_core::{EditState, Section};
 use photo_export::{Format, Settings};
 use std::{path::PathBuf, time::Duration};
+
+/// Room for the flags in the dialog of a project. The rest scrolls.
+const FLAGS_HIGH: f32 = 132.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum NameFor {
@@ -644,21 +647,39 @@ impl App {
                     });
                 }
                 field(ui, "Icon", |ui| {
-                    let none = (Icon::One, "Use a photo");
-                    marks::picker(ui, &mut new.mark, &mut new.colour, none);
-                });
-                field(ui, "Flag", |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-                        for (code, name, _) in marks::FLAGS {
-                            let id = format!("flag:{code}");
-                            let (r, hit) =
-                                marks::choice(ui, vec2(37.0, 28.0), new.mark == id, name);
-                            marks::flag(ui, r.shrink(5.0), code);
-                            if hit {
-                                new.mark = id;
+                    // A country in the name gives its flag, so then a photo is a choice of its own.
+                    match marks::country(&new.name) {
+                        Some(f) => {
+                            let none = (&*f, 0, "The flag of the country in the name");
+                            marks::picker(ui, &mut new.mark, &mut new.colour, none);
+                            let mut photo = new.mark == "photo";
+                            if check(ui, &mut photo, "Use a photo in place of the flag", "") {
+                                new.mark = if photo { "photo" } else { "" }.into();
                             }
                         }
+                        None => {
+                            let none = ("photo", 0, "Use a photo");
+                            marks::picker(ui, &mut new.mark, &mut new.colour, none);
+                        }
+                    }
+                });
+                field(ui, "Flag", |ui| {
+                    let area = ScrollArea::vertical()
+                        .max_height(FLAGS_HIGH)
+                        .min_scrolled_height(FLAGS_HIGH);
+                    area.auto_shrink([false, true]).show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
+                            for (code, name, _) in marks::FLAGS {
+                                let id = format!("flag:{code}");
+                                let size = vec2(37.0, 28.0);
+                                let (r, hit) = marks::choice(ui, size, new.mark == id, name);
+                                marks::flag(ui, r.shrink(5.0), code);
+                                if hit {
+                                    new.mark = id;
+                                }
+                            }
+                        });
                     });
                 });
                 let ok = if old.is_empty() {

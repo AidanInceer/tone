@@ -100,7 +100,7 @@ impl App {
             FontId::proportional(12.0),
             p.dim,
         );
-        let left = r.left() + if i.is_some() { 31.0 } else { 52.0 };
+        let left = r.left() + if i.is_some() { 31.0 } else { 62.0 };
         let room = count.left() - 8.0 - left;
         let f = FontId::proportional(12.5);
         line(ui, pos2(left, r.center().y), label, f, p.ink, room);
