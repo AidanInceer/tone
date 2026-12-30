@@ -79,43 +79,55 @@ fn trunk(left: f32, depth: usize) -> f32 {
         d => left + MIDDLE + (d - 1) as f32 * STEP,
     }
 }
-/// A thin line from the row above to each row that belongs to it, with round corners. `kids` has the middle
-/// of each row, and true if its arrow stands on the line. The line makes room for the arrow.
-fn branches(ui: &Ui, x: f32, from: f32, reach: f32, kids: &[(f32, bool)]) {
-    const ROUND: f32 = 6.0;
+/// A row that a line leads to.
+struct Kid {
+    /// The middle of the row.
+    y: f32,
+    /// Where the icon starts.
+    icon: f32,
+    /// Its arrow stands on the line, which makes room for it.
+    arrow: bool,
+}
+/// One line down from the row above, with a branch to each row that belongs to it. Only the last branch
+/// has a round corner, so the line down stays one clean stroke. All parts sit on whole pixels.
+fn branches(ui: &Ui, x: f32, from: f32, kids: &[Kid]) {
+    const CORNER: f32 = 6.0;
     const GAP: f32 = 9.0;
-    let line = Stroke::new(1.3, pal(ui).dim.gamma_multiply(0.5));
+    /// Room between a branch and its icon.
+    const AIR: f32 = 4.0;
+    let p = pal(ui);
+    let ink = crate::skins::mix(p.head, p.dim, 0.55);
     let q = ui.painter();
-    // As a path, like the corners. A plain vertical line would snap to whole pixels, half a pixel away.
-    let down = |a: f32, b: f32| {
-        if b > a {
-            q.add(Shape::line(vec![pos2(x, a), pos2(x, b)], line));
+    let one = 1.0 / ui.ctx().pixels_per_point();
+    let snap = |v: f32| (v / one).floor() * one;
+    let x = snap(x);
+    let fill = |a: Pos2, b: Pos2| {
+        if b.x > a.x && b.y > a.y {
+            q.rect_filled(Rect::from_min_max(a, b), 0.0, ink);
         }
     };
-    let mut y = from;
-    for (i, (mid, arrow)) in kids.iter().enumerate() {
-        let last = i + 1 == kids.len();
-        if *arrow {
-            down(y, mid - GAP);
-            y = mid + GAP;
-            continue;
-        }
-        // The corner is a quarter of a circle, and the line goes on to the icon.
-        let c = pos2(x + ROUND, mid - ROUND);
-        let mut path: Vec<Pos2> = (0..=8)
-            .map(|k| {
-                let a = std::f32::consts::FRAC_PI_2 * k as f32 / 8.0;
-                c + ROUND * vec2(-a.cos(), a.sin())
-            })
-            .collect();
-        path.push(pos2(x + reach, *mid));
-        if last {
-            path.insert(0, pos2(x, y.min(mid - ROUND)));
+    let mut top = snap(from);
+    for (i, k) in kids.iter().enumerate() {
+        let (y, end) = (snap(k.y), snap(k.icon - AIR));
+        if k.arrow {
+            fill(pos2(x, top), pos2(x + one, y - GAP));
+            top = y + GAP;
+        } else if i + 1 < kids.len() {
+            fill(pos2(x, top), pos2(x + one, y + one));
+            fill(pos2(x + one, y), pos2(end, y + one));
+            top = y + one;
         } else {
-            down(y, *mid);
-            y = *mid;
+            fill(pos2(x, top), pos2(x + one, y - CORNER));
+            fill(pos2(x + CORNER, y), pos2(end, y + one));
+            // The arc runs through the middle of the pixels of both strokes.
+            let half = one / 2.0;
+            let c = pos2(x + half + CORNER, y + half - CORNER);
+            let arc = (0..=10).map(|k| {
+                let a = std::f32::consts::FRAC_PI_2 * k as f32 / 10.0;
+                c + CORNER * vec2(-a.cos(), a.sin())
+            });
+            q.add(Shape::line(arc.collect(), Stroke::new(one, ink)));
         }
-        q.add(Shape::line(path, line));
     }
 }
 /// True if a file is in this folder or below it. Much faster than `Path::starts_with`, because it runs for
@@ -212,7 +224,7 @@ impl App {
         // Depth of a closed folder. Everything deeper stays hidden.
         let mut shut = usize::MAX;
         // The rows that show: depth, middle, and true for a row with an arrow.
-        let mut rows: Vec<(usize, f32, bool)> = vec![];
+        let mut rows: Vec<(usize, f32, bool, f32)> = vec![];
         for n in &e.tree {
             if n.depth > shut {
                 continue;
@@ -226,8 +238,10 @@ impl App {
             }
             let on = self.source == s;
             let mark = self.folder_mark(&n.path, &n.name);
-            let (r, resp) = self.tree_row(ui, n.depth, &n.name, (n.count, mark), on);
-            rows.push((n.depth, r.center().y, n.parent));
+            let (r, resp) = self.tree_row(ui, n.depth, &n.name, (n.count, &mark), on);
+            let half = crate::marks::half_width(&mark);
+            let icon = r.left() + MIDDLE + n.depth as f32 * STEP - half;
+            rows.push((n.depth, r.center().y, n.parent, icon));
             let resp = match n.role {
                 Kind::Start => resp.hint("The start: photos from the camera"),
                 Kind::End => resp.hint("The end: finished photos"),
@@ -247,23 +261,19 @@ impl App {
             self.drop_row(ui, r, closed, || Some(place));
             resp.context_menu(|ui| self.folder_menu(ui, n, act));
         }
+        let kid = |x: &(usize, f32, bool, f32)| Kid {
+            y: x.1,
+            icon: x.3,
+            arrow: x.2,
+        };
         for (i, row) in rows.iter().enumerate() {
             // Each folder draws the line to the folders in it.
             let below = rows[i + 1..].iter().take_while(|x| x.0 > row.0);
-            let kids: Vec<_> = below
-                .filter(|x| x.0 == row.0 + 1)
-                .map(|x| (x.1, x.2))
-                .collect();
-            let x = trunk(top.left(), row.0 + 1);
-            branches(ui, x, row.1 + 13.0, 11.0, &kids);
+            let kids: Vec<_> = below.filter(|x| x.0 == row.0 + 1).map(kid).collect();
+            branches(ui, trunk(top.left(), row.0 + 1), row.1 + 13.0, &kids);
         }
-        let first: Vec<_> = rows
-            .iter()
-            .filter(|x| x.0 == 0)
-            .map(|x| (x.1, x.2))
-            .collect();
-        let from = top.center().y + 9.0;
-        branches(ui, trunk(top.left(), 0), from, 12.0, &first);
+        let first: Vec<_> = rows.iter().filter(|x| x.0 == 0).map(kid).collect();
+        branches(ui, trunk(top.left(), 0), top.center().y + 9.0, &first);
     }
     /// The icon of a folder: what the user chose, or the usual one for its name.
     fn folder_mark(&self, f: &Path, name: &str) -> String {
@@ -336,7 +346,7 @@ impl App {
         ui: &mut Ui,
         depth: usize,
         name: &str,
-        (count, mark): (usize, String),
+        (count, mark): (usize, &str),
         on: bool,
     ) -> (Rect, Response) {
         let p = pal(ui);
@@ -358,7 +368,7 @@ impl App {
         let left = x + 27.0;
         let b = Rect::from_center_size(pos2(x, y), Vec2::splat(24.0));
         let ink = if on || s.hovered() { p.ink } else { p.dim };
-        crate::marks::outline(ui, b, &mark, ink);
+        crate::marks::outline(ui, b, mark, ink);
         let f = FontId::proportional(13.5);
         let g = ui.painter().layout_no_wrap(name.into(), f.clone(), p.ink);
         line(ui, pos2(left, y), name, f, p.ink, end - left);

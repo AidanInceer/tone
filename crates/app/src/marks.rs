@@ -600,7 +600,7 @@ pub fn usual(name: &str) -> &'static str {
 /// The icon of a folder: only lines, in one quiet colour, so that the photos stay the brightest thing.
 pub fn outline(ui: &Ui, r: Rect, mark: &str, ink: Color32) {
     if mark == "raw" {
-        let b = Rect::from_center_size(r.center(), vec2(r.width(), r.width() * 0.68));
+        let b = Rect::from_center_size(r.center(), vec2(r.width() * 0.96, r.width() * 0.66));
         let line = Stroke::new(1.35, ink);
         ui.painter()
             .rect_stroke(b, r.width() * 0.16, line, StrokeKind::Inside);
@@ -612,6 +612,10 @@ pub fn outline(ui: &Ui, r: Rect, mark: &str, ink: Color32) {
     let i = ICONS.iter().find(|i| i.0 == mark);
     let i = i.map_or(Icon::Folder, |i| i.1);
     icon(ui.painter(), r.shrink(r.width() * 0.08), i, ink);
+}
+/// Half the width of what `outline` draws in a box of 24 points.
+pub fn half_width(mark: &str) -> f32 {
+    if mark == "raw" { 11.5 } else { 8.0 }
 }
 /// Lets the user choose the icon of a folder. An empty name is the usual icon.
 pub fn folder_picker(ui: &mut Ui, mark: &mut String, usual: &str) {
