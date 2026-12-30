@@ -2,7 +2,7 @@
 use crate::{
     app::*,
     dialogs::Dialog,
-    library::{day_title, short_day},
+    library::day_title,
     marks::mark,
     panels::head_button,
     theme::{Icon, ROUND, bold, icon, pal},
@@ -70,7 +70,7 @@ impl Default for Follow {
 }
 enum Act {
     Open(String),
-    /// Hides or shows the days of a project.
+    /// Hides or shows the folders of a project.
     Fold(String),
     Add(String),
     Edit(String),
@@ -300,7 +300,7 @@ impl App {
         self.save_projects();
         self.edits_due = true;
         match &mut self.source {
-            Source::Project(t) | Source::Day(t, _) | Source::Folder(t, _) if t == old => *t = name,
+            Source::Project(t) | Source::Folder(t, _) if t == old => *t = name,
             _ => {}
         }
         let r = self.reload();
@@ -370,14 +370,6 @@ impl App {
         let (old, new) = (String::new(), Project::default());
         self.dialog = Some(Dialog::Project { old, new });
     }
-    /// The days of a project, each with its number of photos.
-    fn days_of(&self, name: &str) -> Vec<(String, usize)> {
-        let mut days = std::collections::BTreeMap::<&str, usize>::new();
-        for x in self.photos.iter().filter(|x| x.trip == name) {
-            *days.entry(x.day()).or_default() += 1;
-        }
-        days.into_iter().map(|(d, n)| (d.into(), n)).collect()
-    }
     fn project_list(&mut self, ui: &mut Ui) {
         let p = pal(ui);
         if self.projects.is_empty() {
@@ -411,13 +403,10 @@ impl App {
             let more =
                 Rect::from_center_size(pos2(r.right() - 17.0, r.center().y), vec2(26.0, 28.0));
             let over = ui.rect_contains_pointer(r);
-            // The arrow folds the folders of a project, and its days. A project without folders shows its
-            // days only while it is open.
-            let days = if here { self.days_of(name) } else { vec![] };
-            let folds = days.len() > 1 || !e.tree.is_empty();
+            let folds = !e.tree.is_empty();
             let shown = here && !self.folded.contains(name) || self.shown_projects.contains(name);
             let shut = !shown;
-            let closed = (shut && !e.tree.is_empty()).then(|| Path::new("project").join(name));
+            let closed = (shut && folds).then(|| Path::new("project").join(name));
             self.drop_row(ui, r, closed, || None);
             if self.carry.is_some() && ui.rect_contains_pointer(r) {
                 let place = self.place_of(e);
@@ -466,11 +455,10 @@ impl App {
             if folds {
                 let id = ui.scope_id().with(("fold", name));
                 let f = ui.interact(fold, id, Sense::click());
-                let tip = match (shut, e.tree.is_empty()) {
-                    (true, true) => "Show the dates",
-                    (false, true) => "Hide the dates",
-                    (true, false) => "Show the folders",
-                    (false, false) => "Hide the folders",
+                let tip = if shut {
+                    "Show the folders"
+                } else {
+                    "Hide the folders"
                 };
                 f.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
                 if f.hovered() {
@@ -509,24 +497,8 @@ impl App {
             if s.dragged() || s.drag_stopped() {
                 drag = Some((n, s.drag_stopped()));
             }
-            if shown && !e.tree.is_empty() {
-                self.folder_rows(ui, e, days.len(), &mut folder);
-            }
-            let dates = e.tree.is_empty() || self.dates_open(name);
-            if days.len() > 1 && !shut && dates {
-                // In a narrow panel, "6 December 2021" becomes "6 Dec 2021", for all days alike.
-                let room = size.x - 62.0 - 8.0 - 8.0;
-                let wide = |t: String| {
-                    let g = ui.painter().layout_no_wrap(t, f(12.5), p.ink);
-                    g.size().x
-                };
-                let short = days
-                    .iter()
-                    .any(|(d, n)| wide(day_title(d)) + wide(n.to_string()) > room);
-                for (d, n) in days {
-                    let l = if short { short_day(&d) } else { day_title(&d) };
-                    self.side_row(ui, Source::Day(name.clone(), d), None, &l, n);
-                }
+            if shown && folds {
+                self.folder_rows(ui, e, r, &mut folder);
             }
         }
         self.projects = list;

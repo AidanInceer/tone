@@ -21,7 +21,7 @@ const HIGH: f32 = 36.0;
 /// From the edge of a row to the middle of the pictures in it.
 const MIDDLE: f32 = 35.0;
 /// How much further in a subfolder stands.
-const STEP: f32 = 18.0;
+const STEP: f32 = 24.0;
 
 /// One folder in a linked project.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +71,47 @@ pub struct HomeForm {
     news: Option<Receiver<(Vec<String>, usize)>>,
 }
 
+/// Where the line goes down that leads to the folders of this depth: below the arrow of the project, or
+/// below the icon of the folder around them.
+fn trunk(left: f32, depth: usize) -> f32 {
+    match depth {
+        0 => left + 9.0,
+        d => left + MIDDLE + (d - 1) as f32 * STEP,
+    }
+}
+/// A thin line from the row above to each row that belongs to it, with round corners. `kids` has the middle
+/// of each row, and true if its arrow stands on the line. The line makes room for the arrow.
+fn branches(ui: &Ui, x: f32, from: f32, reach: f32, kids: &[(f32, bool)]) {
+    const ROUND: f32 = 6.0;
+    const GAP: f32 = 9.0;
+    let line = Stroke::new(1.3, pal(ui).dim.gamma_multiply(0.5));
+    let q = ui.painter();
+    let mut y = from;
+    for (i, (mid, arrow)) in kids.iter().enumerate() {
+        let last = i + 1 == kids.len();
+        if *arrow {
+            q.vline(x, y..=(mid - GAP).max(y), line);
+            y = mid + GAP;
+            continue;
+        }
+        // The corner is a quarter of a circle, and the line goes on to the icon.
+        let c = pos2(x + ROUND, mid - ROUND);
+        let mut path: Vec<Pos2> = (0..=8)
+            .map(|k| {
+                let a = std::f32::consts::FRAC_PI_2 * k as f32 / 8.0;
+                c + ROUND * vec2(-a.cos(), a.sin())
+            })
+            .collect();
+        path.push(pos2(x + reach, *mid));
+        if last {
+            path.insert(0, pos2(x, y.min(mid - ROUND)));
+        } else {
+            q.vline(x, y..=*mid, line);
+            y = *mid;
+        }
+        q.add(Shape::line(path, line));
+    }
+}
 /// True if a file is in this folder or below it. Much faster than `Path::starts_with`, because it runs for
 /// each photo in each frame.
 pub fn is_in(file: &Path, folder: &Path) -> bool {
@@ -159,17 +200,13 @@ impl App {
     }
 
     /* the rows */
-    /// The folders of a project, with the dates in a group of their own at the end.
-    pub fn folder_rows(
-        &mut self,
-        ui: &mut Ui,
-        e: &Entry,
-        days: usize,
-        act: &mut Option<FolderAct>,
-    ) {
+    /// The folders of a project, with lines that show what belongs to what.
+    pub fn folder_rows(&mut self, ui: &mut Ui, e: &Entry, top: Rect, act: &mut Option<FolderAct>) {
         let trip = &e.look.name;
         // Depth of a closed folder. Everything deeper stays hidden.
         let mut shut = usize::MAX;
+        // The rows that show: depth, middle, and true for a row with an arrow.
+        let mut rows: Vec<(usize, f32, bool)> = vec![];
         for n in &e.tree {
             if n.depth > shut {
                 continue;
@@ -183,7 +220,8 @@ impl App {
             }
             let on = self.source == s;
             let mark = self.folder_mark(&n.path, &n.name);
-            let (r, resp) = self.tree_row(ui, n.depth, &n.name, Some((n.count, mark)), on);
+            let (r, resp) = self.tree_row(ui, n.depth, &n.name, (n.count, mark), on);
+            rows.push((n.depth, r.center().y, n.parent));
             let resp = match n.role {
                 Kind::Start => resp.hint("The start: photos from the camera"),
                 Kind::End => resp.hint("The end: finished photos"),
@@ -203,14 +241,23 @@ impl App {
             self.drop_row(ui, r, closed, || Some(place));
             resp.context_menu(|ui| self.folder_menu(ui, n, act));
         }
-        if days > 1 {
-            let key = PathBuf::from(format!("dates of {trip}"));
-            let open = self.dates_open(trip);
-            let (r, resp) = self.tree_row(ui, 0, "Dates", None, false);
-            if self.arrow(ui, r, 0, open, "Dates") || resp.clicked() {
-                *act = Some(FolderAct::Fold(key));
-            }
+        for (i, row) in rows.iter().enumerate() {
+            // Each folder draws the line to the folders in it.
+            let below = rows[i + 1..].iter().take_while(|x| x.0 > row.0);
+            let kids: Vec<_> = below
+                .filter(|x| x.0 == row.0 + 1)
+                .map(|x| (x.1, x.2))
+                .collect();
+            let x = trunk(top.left(), row.0 + 1);
+            branches(ui, x, row.1 + 13.0, 11.0, &kids);
         }
+        let first: Vec<_> = rows
+            .iter()
+            .filter(|x| x.0 == 0)
+            .map(|x| (x.1, x.2))
+            .collect();
+        let from = top.center().y + 9.0;
+        branches(ui, trunk(top.left(), 0), from, 12.0, &first);
     }
     /// The icon of a folder: what the user chose, or the usual one for its name.
     fn folder_mark(&self, f: &Path, name: &str) -> String {
@@ -278,18 +325,12 @@ impl App {
             self.say(format!("Made {} in {trip}", names.join(" and ")));
         }
     }
-    pub fn dates_open(&self, trip: &str) -> bool {
-        matches!(&self.source, Source::Day(t, _) if t == trip)
-            || self
-                .unfolded
-                .contains(Path::new(&format!("dates of {trip}")))
-    }
     fn tree_row(
         &mut self,
         ui: &mut Ui,
         depth: usize,
         name: &str,
-        folder: Option<(usize, String)>,
+        (count, mark): (usize, String),
         on: bool,
     ) -> (Rect, Response) {
         let p = pal(ui);
@@ -304,19 +345,14 @@ impl App {
         // The icons stand below the middle of the project's picture, and the names below its name.
         let x = r.left() + MIDDLE + depth as f32 * STEP;
         let y = r.center().y;
-        let mut end = r.right() - 8.0;
-        if let Some((n, _)) = &folder {
-            let f = FontId::proportional(12.5);
-            let at = pos2(end, y);
-            let c = ui.painter().text(at, Align2::RIGHT_CENTER, n, f, p.dim);
-            end = c.left() - 8.0;
-        }
+        let f = FontId::proportional(12.5);
+        let at = pos2(r.right() - 8.0, y);
+        let c = ui.painter().text(at, Align2::RIGHT_CENTER, count, f, p.dim);
+        let end = c.left() - 8.0;
         let left = x + 27.0;
-        if let Some((_, mark)) = &folder {
-            let r = Rect::from_center_size(pos2(x, y), Vec2::splat(24.0));
-            let ink = if on || s.hovered() { p.ink } else { p.dim };
-            crate::marks::outline(ui, r, mark, ink);
-        }
+        let b = Rect::from_center_size(pos2(x, y), Vec2::splat(24.0));
+        let ink = if on || s.hovered() { p.ink } else { p.dim };
+        crate::marks::outline(ui, b, &mark, ink);
         let f = FontId::proportional(13.5);
         let g = ui.painter().layout_no_wrap(name.into(), f.clone(), p.ink);
         line(ui, pos2(left, y), name, f, p.ink, end - left);
@@ -330,7 +366,7 @@ impl App {
     /// The small arrow in front of a row that has more rows below it.
     fn arrow(&self, ui: &Ui, r: Rect, depth: usize, open: bool, name: &str) -> bool {
         let p = pal(ui);
-        let c = pos2(r.left() + 9.0 + depth as f32 * STEP, r.center().y);
+        let c = pos2(trunk(r.left(), depth), r.center().y);
         let b = Rect::from_center_size(c, vec2(18.0, HIGH));
         let s = ui.interact(
             b,
@@ -406,10 +442,6 @@ impl App {
                 match &self.source {
                     Source::Folder(t, x) if is_in(x, &f) => {
                         self.source = Source::Folder(t.clone(), f);
-                        self.sel.clear();
-                    }
-                    Source::Day(t, _) if f == Path::new(&format!("dates of {t}")) => {
-                        self.source = Source::Project(t.clone());
                         self.sel.clear();
                     }
                     _ => {

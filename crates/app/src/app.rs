@@ -28,7 +28,6 @@ pub enum Source {
     Rejected,
     Edited,
     Project(String),
-    Day(String, String),
     /** A folder on disk, in this project. */
     Folder(String, PathBuf),
 }
@@ -36,7 +35,7 @@ impl Source {
     /// The project that this belongs to.
     pub fn trip(&self) -> Option<&String> {
         match self {
-            Self::Project(t) | Self::Day(t, _) | Self::Folder(t, _) => Some(t),
+            Self::Project(t) | Self::Folder(t, _) => Some(t),
             _ => None,
         }
     }
@@ -240,7 +239,7 @@ pub struct App {
     /** Widths of the left and right panels. */
     pub widths: [f32; 2],
     pub settings: crate::settings::Settings,
-    /** Projects whose days are hidden in the left panel. */
+    /** Projects whose folders are hidden in the left panel. */
     pub folded: HashSet<String>,
     /** Projects that show their folders although another one is open. */
     pub shown_projects: HashSet<String>,
@@ -630,7 +629,6 @@ impl App {
             Source::Rejected => p.flag < 0,
             Source::Edited => p.edited,
             Source::Project(t) => p.trip == *t,
-            Source::Day(t, d) => p.trip == *t && p.day() == d,
             Source::Folder(t, f) => p.trip == *t && crate::folders::is_in(&p.path, f),
         }
     }

@@ -1270,6 +1270,18 @@ fn home() -> Vec<Do> {
             let f = a.home().unwrap().join("26-10 - Japan").join("raw");
             a.source = Source::Folder("26-10 - Japan".into(), f);
             note(a, "start");
+            let v: Vec<_> = a
+                .list()
+                .iter()
+                .map(|i| a.photo(*i).unwrap().taken.clone())
+                .collect();
+            let t = format!(
+                "in order of date: {}, {} to {}",
+                v.is_sorted(),
+                v[0],
+                v[v.len() - 1]
+            );
+            a.shots.log.push(t);
         }),
         Settle,
         Shot("c-tree"),
@@ -1369,7 +1381,6 @@ fn home() -> Vec<Do> {
                 .join("21-12 - Barcelona")
                 .join("RAW Photos");
             a.unfolded.insert(d);
-            a.unfolded.insert("dates of 21-12 - Barcelona".into());
         }),
         Settle,
         Shot("m-light"),

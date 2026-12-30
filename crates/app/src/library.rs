@@ -35,14 +35,6 @@ pub fn day_title(d: &str) -> String {
         _ => "No date".into(),
     }
 }
-/// "2026-10-04" to "4 Oct 2026".
-pub fn short_day(d: &str) -> String {
-    let t = day_title(d);
-    match t.split(' ').collect::<Vec<_>>()[..] {
-        [d, m, y] => format!("{d} {} {y}", &m[..3]),
-        _ => t,
-    }
-}
 /// Scrolling with the middle mouse button, as in a browser.
 #[derive(Clone, Copy)]
 pub struct Glide {
@@ -358,7 +350,6 @@ impl App {
                     Source::Rejected => "Rejected".into(),
                     Source::Edited => "Edited".into(),
                     Source::Project(t) => t.clone(),
-                    Source::Day(t, d) => format!("{t}, {}", day_title(d)),
                     Source::Folder(t, f) => {
                         let n = f.file_name().unwrap_or_default().to_string_lossy();
                         format!("{t}, {n}")
@@ -937,12 +928,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn short_dates() {
-        assert_eq!(short_day("2021-12-06"), "6 Dec 2021");
-        assert_eq!(short_day("2024-05-13"), "13 May 2024");
-        assert_eq!(short_day(""), "No date");
-    }
     #[test]
     fn scrolls_faster_further_away() {
         assert_eq!(glide_speed(8.0), 0.0);
