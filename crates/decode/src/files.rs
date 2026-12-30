@@ -25,11 +25,12 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 }
 #[cfg(not(windows))]
 pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
     // "people" to "People" is the same folder on most Macs, so nothing can be in the way.
     let low = |p: &Path| p.to_string_lossy().to_lowercase();
     if low(from) == low(to)
-        && let (Ok(a), Ok(b)) = (std::fs::canonicalize(from), std::fs::canonicalize(to))
-        && a == b
+        && let (Ok(a), Ok(b)) = (std::fs::metadata(from), std::fs::metadata(to))
+        && (a.dev(), a.ino()) == (b.dev(), b.ino())
     {
         return std::fs::rename(from, to);
     }
