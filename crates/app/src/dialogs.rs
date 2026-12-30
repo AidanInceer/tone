@@ -97,6 +97,7 @@ impl Dialog {
             quality: get("export.quality")
                 .and_then(|q| q.parse().ok())
                 .unwrap_or(92),
+            limit: get("export.limit").and_then(|q| q.parse().ok()),
             long_edge: get("export.edge").and_then(|q| q.parse().ok()),
             folder: PathBuf::new(),
             template: get("export.name").unwrap_or_else(|| "{date}_{name}".into()),
@@ -383,25 +384,65 @@ impl App {
                     segments(ui, &mut set.format, &Format::ALL.map(|f| (f, f.label())));
                 });
                 if set.format == Format::Jpeg {
-                    field(ui, "Quality", |ui| {
-                        let mut q = set.quality as f32;
-                        slider(
-                            ui,
-                            Row {
-                                label: "Quality",
-                                min: 40.0,
-                                max: 100.0,
-                                step: 1.0,
-                                default: 92.0,
-                                track: &[],
-                                label_width: 0.0,
-                            },
-                            &mut q,
-                        );
-                        set.quality = q as u8;
+                    let mut by = set.limit.is_some();
+                    field(ui, "Set by", |ui| {
+                        if segments(ui, &mut by, &[(false, "Quality"), (true, "File size")]) {
+                            let last = self.cat.setting("export.mb").ok().flatten();
+                            let last = last.and_then(|m| m.parse().ok()).unwrap_or(8.0);
+                            set.limit = by.then_some(last);
+                        }
                     });
+                    match &mut set.limit {
+                        None => field(ui, "Quality", |ui| {
+                            let mut q = set.quality as f32;
+                            slider(
+                                ui,
+                                Row {
+                                    label: "Quality",
+                                    min: 40.0,
+                                    max: 100.0,
+                                    step: 1.0,
+                                    default: 92.0,
+                                    track: &[],
+                                    label_width: 0.0,
+                                },
+                                &mut q,
+                            );
+                            set.quality = q as u8;
+                        }),
+                        Some(mb) => {
+                            field(ui, "At most, MB", |ui| {
+                                let row = Row {
+                                    label: "Megabytes",
+                                    min: 1.0,
+                                    max: 30.0,
+                                    step: 0.5,
+                                    default: 8.0,
+                                    track: &[],
+                                    label_width: 0.0,
+                                };
+                                let act = slider(ui, row, mb);
+                                // The knob stops at 8 when it comes near.
+                                if act == Act::Live && (*mb - 8.0).abs() <= 1.0 {
+                                    *mb = 8.0;
+                                }
+                                ui.horizontal(|ui| {
+                                    for n in [2.0, 8.0, 20.0] {
+                                        let on = *mb == n;
+                                        let b = Button::selectable(on, format!("{n} MB"));
+                                        if ui.add(b).clicked() {
+                                            *mb = n;
+                                        }
+                                    }
+                                });
+                                let text =
+                                    "Each photo gets the best quality that stays below this.";
+                                ui.label(RichText::new(text).weak().size(11.5));
+                            });
+                        }
+                    }
                 }
-                field(ui, "Size", |ui| {
+                field(ui, "Pixels", |ui| {
                     boxed(ui);
                     let l = |v: Option<u32>| {
                         v.map_or("Full size".to_string(), |v| format!("{v} px long edge"))
@@ -480,6 +521,10 @@ impl App {
                             "export.edge",
                             set.long_edge.map_or(String::new(), |v| v.to_string()),
                         ),
+                        (
+                            "export.limit",
+                            set.limit.map_or(String::new(), |v| v.to_string()),
+                        ),
                         ("export.name", set.template.clone()),
                         (
                             "export.exif",
@@ -487,6 +532,9 @@ impl App {
                         ),
                     ] {
                         let _ = self.cat.set_setting(k, &v);
+                    }
+                    if let Some(mb) = set.limit {
+                        let _ = self.cat.set_setting("export.mb", &mb.to_string());
                     }
                     set.folder = PathBuf::from(folder.trim());
                     self.start_export(&list, set);
@@ -762,6 +810,7 @@ impl App {
                             ("Next sort order", "N"),
                             ("Stacked, split", "Alt+Y, Shift+Y"),
                             ("Library, edit", "G, Enter"),
+                            ("The same", "mouse back, forward"),
                             ("Next, previous", "Right, Left"),
                             ("Scroll fast", "middle button"),
                         ],

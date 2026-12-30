@@ -51,9 +51,9 @@ You see a warning because Tone is new and not signed yet. Tone is made and used 
 2. **Pick the best ones.** Use the arrow keys to look through them, `1` to `5` for stars and `A` to pick. To mark many at once, draw a frame around them and right-click.
 3. **Edit.** Press `Enter` to open a photo, then move the sliders on the right. Double-click a slider to reset it.
 4. **Reuse your edits.** Copy them with `Ctrl+C`, select other photos and paste with `Ctrl+V`.
-5. **Export.** Press `Ctrl+E` and choose a size and a folder.
+5. **Export.** Press `Ctrl+E` and choose a size and a folder. If a website has a limit, choose **File size**, for example 8 MB, and Tone finds the best quality below it.
 
-Press `?` to see all shortcuts. On a Mac, use `Cmd` instead of `Ctrl`.
+The back and forward buttons on a mouse go between the library and the photo. Press `?` to see all shortcuts. On a Mac, use `Cmd` instead of `Ctrl`.
 
 ### Photos that are already in folders
 

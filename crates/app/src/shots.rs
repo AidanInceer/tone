@@ -18,6 +18,8 @@ enum Do {
     Right(Pos2),
     /// Holds the middle button and moves from one point to another. Then it stays there for this many frames.
     Middle(Pos2, Pos2, usize),
+    /// Clicks a button at the side of the mouse: forward or back.
+    Side(bool),
     /// Turns the mouse wheel towards the user.
     Wheel(Pos2),
     /// Drags the slider with this label to a place from 0 to 1.
@@ -1449,6 +1451,32 @@ fn home() -> Vec<Do> {
         }),
         Wait(40),
         Shot("u-export"),
+        Call("by size", |a| {
+            if let Some(Dialog::Export { set, .. }) = &mut a.dialog {
+                set.limit = Some(8.0);
+            }
+        }),
+        Wait(10),
+        Shot("v-export-size"),
+        Call("sides", |a| {
+            a.dialog = None;
+            a.shots.log.push(format!("sides, start {:?}", a.mode));
+        }),
+        Side(true),
+        Settle,
+        Call("on", |a| {
+            let t = format!(
+                "after forward {:?} {:?}",
+                a.mode,
+                a.cur == a.sel.first().copied()
+            );
+            a.shots.log.push(t);
+        }),
+        Side(false),
+        Wait(3),
+        Call("back", |a| {
+            a.shots.log.push(format!("after back {:?}", a.mode))
+        }),
         Call("import", |a| {
             a.dialog = None;
             a.sel.clear();
@@ -1918,6 +1946,7 @@ fn bench_tools() -> Vec<Do> {
                 folder: PathBuf::from(std::env::var_os("PHOTO_SHOTS").unwrap()).join("out"),
                 format: photo_export::Format::Jpeg,
                 quality: 90,
+                limit: None,
                 long_edge: None,
                 template: "{name}".into(),
                 camera_data: true,
@@ -2206,6 +2235,24 @@ pub fn input(a: &mut App, raw: &mut RawInput) {
                     .events
                     .push(Event::PointerMoved(p.lerp(*q, (n - 1) as f32 / 19.0))),
                 21..=40 => {}
+                _ => next = true,
+            }
+        }
+        Do::Side(on) => {
+            let press = |pressed| Event::PointerButton {
+                pos: pos2(700.0, 500.0),
+                button: if *on {
+                    PointerButton::Extra2
+                } else {
+                    PointerButton::Extra1
+                },
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            match n {
+                0 => raw.events.push(Event::PointerMoved(pos2(700.0, 500.0))),
+                1 => raw.events.push(press(true)),
+                2 => raw.events.push(press(false)),
                 _ => next = true,
             }
         }

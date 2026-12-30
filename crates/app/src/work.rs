@@ -99,6 +99,10 @@ pub enum Msg {
     Exported {
         done: usize,
         failed: Vec<String>,
+        /// How many got fewer pixels to stay below the size limit.
+        shrunk: usize,
+        /// The size limit in megabytes.
+        limit: Option<f32>,
         stopped: bool,
         /// Where the files are.
         folder: PathBuf,
@@ -449,7 +453,7 @@ impl Workers {
         );
         // Three at a time: they wait for each other at the processor and the graphics card. More would need
         // too much memory at full size, and are not faster.
-        let left = Arc::new(Mutex::new((items.into_iter(), 0usize, Vec::new())));
+        let left = Arc::new(Mutex::new((items.into_iter(), 0usize, Vec::new(), 0usize)));
         let set = Arc::new(set);
         thread::spawn(move || {
             thread::scope(|s| {
@@ -462,7 +466,10 @@ impl Workers {
                             let res = photo_export::export(&r, &i.path, &i.edit, &set, &i.stem);
                             let mut g = left.lock().unwrap();
                             match res {
-                                Ok(_) => g.1 += 1,
+                                Ok(o) => {
+                                    g.1 += 1;
+                                    g.3 += usize::from(o.shrunk.is_some());
+                                }
                                 Err(e) => g.2.push(format!("{}: {e:#}", i.stem)),
                             }
                             let done = g.1 + g.2.len();
@@ -477,6 +484,10 @@ impl Workers {
             let failed = std::mem::take(&mut g.2);
             let _ = tx.send(Msg::Exported {
                 done: g.1,
+                shrunk: g.3,
+                limit: set
+                    .limit
+                    .filter(|_| set.format == photo_export::Format::Jpeg),
                 stopped: g.1 + failed.len() < total,
                 folder: set.folder.clone(),
                 failed,

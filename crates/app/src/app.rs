@@ -1468,11 +1468,25 @@ impl App {
                 Msg::Exported {
                     done,
                     failed,
+                    shrunk,
+                    limit,
                     stopped,
                     folder,
                 } => {
                     self.work.long_job = None;
                     let mut t = format!("Exported {}", plural(done));
+                    if let Some(mb) = limit.filter(|_| done > 0) {
+                        let each = if done > 1 { ", each" } else { "" };
+                        t += &format!("{each} below {mb} MB");
+                    }
+                    if shrunk > 0 {
+                        let who = if done == 1 {
+                            "It has".into()
+                        } else {
+                            format!("{shrunk} have")
+                        };
+                        t += &format!(". {who} fewer pixels, to fit without looking poor");
+                    }
                     if stopped {
                         t += ". Stopped before the end";
                     }
@@ -1641,6 +1655,26 @@ impl App {
         out
     }
 
+    /// The back and forward buttons at the side of a mouse: back to the library, and forward to the photo.
+    fn side_buttons(&mut self, ctx: &Context) {
+        let (back, on, busy) = ctx.input(|i| {
+            let p = &i.pointer;
+            (
+                p.button_pressed(PointerButton::Extra1),
+                p.button_pressed(PointerButton::Extra2),
+                // In the middle of a drag they would lose the change.
+                p.primary_down(),
+            )
+        });
+        if self.dialog.is_some() || busy || Popup::is_any_open(ctx) {
+            return;
+        }
+        match self.mode {
+            Mode::Edit if back => self.library(),
+            Mode::Library if on && self.gliding.is_none() => self.start_edit(),
+            _ => {}
+        }
+    }
     fn keys(&mut self, ctx: &Context) {
         if self.dialog.is_some() || ctx.text_edit_focused() {
             return;
@@ -1865,6 +1899,7 @@ impl eframe::App for App {
         #[cfg(feature = "shots")]
         crate::shots::run(self, &ctx);
         self.keys(&ctx);
+        self.side_buttons(&ctx);
         if self.mode == Mode::Edit && self.cur.is_none_or(|c| !self.index.contains_key(&c)) {
             self.library();
         }

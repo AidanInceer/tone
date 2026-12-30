@@ -34,6 +34,8 @@ impl Format {
 pub struct Settings {
     pub format: Format,
     pub quality: u8,
+    /** Largest size of a JPEG in megabytes. Then the export finds the quality by itself. */
+    pub limit: Option<f32>,
     /** Long edge in pixels. `None` keeps full size. */
     pub long_edge: Option<u32>,
     pub folder: PathBuf,
@@ -63,14 +65,54 @@ pub fn file_stem(template: &str, name: &str, taken: &str, trip: &str) -> String 
     let s = s.trim().trim_end_matches('.').to_string();
     if s.is_empty() { name.into() } else { s }
 }
-/// Exports one photo and returns the new file. It never overwrites a file.
+/// What an export wrote.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exported {
+    pub path: PathBuf,
+    /// The new size in pixels, if the photo had to get smaller to stay below the limit.
+    pub shrunk: Option<(u32, u32)>,
+}
+/// Below this quality a JPEG looks poor. Fewer pixels look better then.
+const POOR: u8 = 60;
+/// The JPEG with the best quality that is not larger than `most` bytes. If even a poor one is larger, the
+/// answer is how large a good one is.
+fn fit(
+    px: &[u8],
+    size: (u32, u32),
+    most: usize,
+    exif: &Option<Vec<u8>>,
+) -> Result<std::result::Result<Vec<u8>, usize>> {
+    let at = |q: u8| -> Result<Vec<u8>> {
+        let mut v = vec![];
+        jpeg(&mut v, px, size, q, exif.clone())?;
+        Ok(v)
+    };
+    let (mut low, mut high) = (POOR, 101);
+    let mut best = at(low)?;
+    if best.len() > most {
+        return Ok(Err(at(85)?.len()));
+    }
+    // Most photos end near 90, so start there.
+    let mut q = 90;
+    while high - low > 1 {
+        let v = at(q)?;
+        if v.len() <= most {
+            (low, best) = (q, v);
+        } else {
+            high = q;
+        }
+        q = low + (high - low) / 2;
+    }
+    Ok(Ok(best))
+}
+/// Exports one photo. It never overwrites a file.
 pub fn export(
     r: &Renderer,
     source: &Path,
     edit: &EditState,
     set: &Settings,
     stem: &str,
-) -> Result<PathBuf> {
+) -> Result<Exported> {
     let meta = photo_decode::metadata(source)?;
     let (img, failed) = photo_fill::Base::of(edit).load(source, Quality::Full)?;
     if let Some(e) = failed {
@@ -86,7 +128,31 @@ pub fn export(
         _ => full,
     };
     let precise = set.format == Format::Tiff16;
-    let px = r.render_to_bytes(&gpu, edit, &View::default(), size, precise)?;
+    let mut px = r.render_to_bytes(&gpu, edit, &View::default(), size, precise)?;
+    let mut ready = None;
+    let mut shrunk = None;
+    if let (Some(mb), Format::Jpeg) = (set.limit, set.format) {
+        // A megabyte is a million bytes here. Where it means a little more, the file fits as well.
+        let most = (mb * 1e6) as usize;
+        let exif = set.camera_data.then(|| exif_block(&meta).ok()).flatten();
+        let mut now = size;
+        for _ in 0..8 {
+            match fit(&px, now, most, &exif)? {
+                Ok(v) => {
+                    ready = Some(v);
+                    break;
+                }
+                Err(good) => {
+                    let k = (most as f32 / good as f32).sqrt().min(0.95) * 0.98;
+                    let long = ((now.0.max(now.1) as f32 * k) as u32).max(16);
+                    now = r.output_size(&gpu, edit, false, Some(long));
+                    px = r.render_to_bytes(&gpu, edit, &View::default(), now, false)?;
+                    shrunk = Some(now);
+                }
+            }
+        }
+        anyhow::ensure!(ready.is_some(), "This photo cannot be as small as {mb} MB");
+    }
     drop(gpu);
     std::fs::create_dir_all(&set.folder)
         .with_context(|| format!("Cannot create {}", set.folder.display()))?;
@@ -94,11 +160,18 @@ pub fn export(
         &set.folder
             .join(format!("{stem}.{}", set.format.extension())),
     )?;
-    if let Err(e) = write(file, &px, size, set, &meta) {
+    let done = match ready {
+        Some(v) => (&file)
+            .write_all(&v)
+            .and_then(|_| file.sync_all())
+            .map_err(Into::into),
+        None => write(file, &px, size, set, &meta),
+    };
+    if let Err(e) = done {
         let _ = std::fs::remove_file(&path);
         return Err(e.context(format!("Cannot write {}", path.display())));
     }
-    Ok(path)
+    Ok(Exported { path, shrunk })
 }
 fn write(file: File, px: &[u8], (w, h): (u32, u32), set: &Settings, meta: &Metadata) -> Result<()> {
     let mut f = BufWriter::with_capacity(1 << 20, file);
@@ -341,6 +414,43 @@ mod tests {
         assert_eq!(file_stem("{trip}/{name}", "a", "", "T"), "T-a");
         assert_eq!(file_stem("{project} {name}", "a", "", "T"), "T a");
     }
+    #[test]
+    fn a_limit_gives_the_best_file_below_it() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("s.png");
+        // Fine noise, which is hard to make small.
+        let mut n = 1u32;
+        let im = image::RgbImage::from_fn(1200, 800, |x, _| {
+            n = n.wrapping_mul(1664525).wrapping_add(1013904223);
+            image::Rgb([(n >> 24) as u8 / 3 + (x / 8) as u8, (n >> 16) as u8 / 3, 90])
+        });
+        im.save(&src).unwrap();
+        let r = Renderer::headless().unwrap();
+        let mut set = Settings {
+            format: Format::Jpeg,
+            quality: 10,
+            limit: None,
+            long_edge: None,
+            folder: d.path().join("out"),
+            template: "{name}".into(),
+            camera_data: true,
+        };
+        let mut size = |mb: Option<f32>| {
+            set.limit = mb;
+            let o = export(&r, &src, &EditState::default(), &set, "s").unwrap();
+            let wide = image::image_dimensions(&o.path).unwrap().0;
+            assert_eq!(o.shrunk.map_or(1200, |s| s.0), wide);
+            (std::fs::metadata(&o.path).unwrap().len(), wide)
+        };
+        // The pixels stay, and the file is just below the limit.
+        let (n, wide) = size(Some(0.5));
+        assert!(n <= 500_000 && n > 440_000 && wide == 1200, "{n} {wide}");
+        // Much too small for all pixels: fewer of them, and still below the limit.
+        let (n, wide) = size(Some(0.05));
+        assert!(n <= 50_000 && n > 35_000 && wide < 900, "{n} {wide}");
+        // A high limit gives the best quality that there is.
+        assert_eq!(size(Some(50.0)).1, 1200);
+    }
     /// An unedited 8-bit photo must come out unchanged, and crops must have the right size.
     #[test]
     fn exports_every_format() {
@@ -354,12 +464,15 @@ mod tests {
         let mut set = Settings {
             format: Format::Png,
             quality: 92,
+            limit: None,
             long_edge: None,
             folder: d.path().join("out"),
             template: "{name}".into(),
             camera_data: true,
         };
-        let p = export(&r, &src, &EditState::default(), &set, "s").unwrap();
+        let p = export(&r, &src, &EditState::default(), &set, "s")
+            .unwrap()
+            .path;
         let o = image::open(&p).unwrap().into_rgb8();
         assert_eq!(o.dimensions(), (300, 200));
         let worst = o
@@ -372,6 +485,7 @@ mod tests {
         assert!(
             export(&r, &src, &EditState::default(), &set, "s")
                 .unwrap()
+                .path
                 .ends_with("s (2).png")
         );
         let mut e = EditState::default().with(Param::Exposure, 0.5);
@@ -380,7 +494,7 @@ mod tests {
         set.long_edge = Some(100);
         for f in Format::ALL {
             set.format = f;
-            let p = export(&r, &src, &e, &set, "c").unwrap();
+            let p = export(&r, &src, &e, &set, "c").unwrap().path;
             assert_eq!(
                 image::open(&p).unwrap().to_rgb8().dimensions(),
                 (33, 100),
